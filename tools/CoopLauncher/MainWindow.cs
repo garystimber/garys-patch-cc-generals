@@ -20,7 +20,8 @@ namespace ZeroHourCoopLauncher
     // right = title, action buttons, Options, mod tile, Exit launcher, version box.
     public sealed class MainWindow : Window
     {
-        public const string LauncherVersion = "v0.1";
+        // Set by build-launcher.ps1: CI stamps v<VERSION>.<run number>, local builds use v<VERSION>.
+        public const string LauncherVersion = BuildInfo.Version;
         private const int MaxSlots = 8;
         private const int NickMaxLength = 12; // same limit as the original game's LAN lobby
 

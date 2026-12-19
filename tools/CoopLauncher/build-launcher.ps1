@@ -63,7 +63,15 @@ $refs = @(
   (Join-Path $wpfDir "PresentationFramework.dll")
 )
 
+# Launcher version: CI passes LAUNCHER_VERSION (v0.1.<run>); local builds use tools/CoopLauncher/VERSION.
+$version = $env:LAUNCHER_VERSION
+if (-not $version) { $version = "v" + (Get-Content (Join-Path $srcDir "VERSION") -Raw).Trim() }
+if ($version -notmatch '^v[0-9][0-9A-Za-z.\-]*$') { throw "Bad launcher version: $version" }
+$buildInfo = Join-Path $outDir "BuildInfo.g.cs"
+Set-Content -Path $buildInfo -Encoding UTF8 -Value "namespace ZeroHourCoopLauncher { internal static class BuildInfo { public const string Version = `"$version`"; } }"
+
 $csFiles = @(
+  $buildInfo,
   (Join-Path $srcDir "Loc.cs"),
   (Join-Path $srcDir "Updater.cs"),
   (Join-Path $srcDir "Models.cs"),

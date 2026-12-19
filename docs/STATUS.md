@@ -366,6 +366,11 @@ See `docs/CTO2_WORK_ORDERS.md` (WO-1 desktop launch, WO-2 in-window parity, WO-3
   mismatches, 0 resyncs.
 - Launcher languages: English, Russian, Ukrainian, Kazakh (Options → Language, switches live, saved in
   launcher.json; first run follows Windows). Strings live in tools/CoopLauncher/Loc.cs.
+- Release pipeline: .github/workflows/coop-release.yml runs on every push to main of the public repo:
+  builds win32-netcode (shared reusable-build-toolchain.yml), stamps the launcher as v<VERSION>.<run number>
+  (tools/CoopLauncher/VERSION, via LAUNCHER_VERSION), packages the friend ZIP with -Public and publishes it
+  as the latest release, which installed launchers pick up. "[skip release]" in the commit message skips it.
+  Bump VERSION (e.g. 0.2) for a new series.
 - Launcher auto-update from GitHub Releases (garystimber/garys-patch-cc-generals): checks the latest
   release tag on start, offers the update, downloads the .zip asset and replaces files after exit,
   keeping launcher.json and logs. Releases must be tagged vX.Y and carry the friend ZIP; LauncherVersion
