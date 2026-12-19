@@ -41,9 +41,11 @@ namespace ZeroHourCoopLauncher
                         var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
                         var info = new ReleaseInfo { Tag = Convert.ToString(root["tag_name"]) };
                         object assetsObj;
-                        if (root.TryGetValue("assets", out assetsObj) && assetsObj is object[])
+                        // JavaScriptSerializer returns JSON arrays as ArrayList (sometimes object[]): accept any list.
+                        var assets = root.TryGetValue("assets", out assetsObj) ? assetsObj as System.Collections.IEnumerable : null;
+                        if (assets != null && !(assetsObj is string))
                         {
-                            foreach (var a in (object[])assetsObj)
+                            foreach (var a in assets)
                             {
                                 var d = a as Dictionary<string, object>;
                                 string name = d != null ? Convert.ToString(d["name"]) : "";
