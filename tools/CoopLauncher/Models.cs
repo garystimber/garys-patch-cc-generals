@@ -23,6 +23,7 @@ namespace ZeroHourCoopLauncher
         public int Height { get; set; } = 720;
         public bool Windowed { get; set; } = true;
         public bool AutoLaunch { get; set; } = true;
+        public string Language { get; set; } = ""; // en, ru, uk, kk; empty = follow Windows
     }
 
     public sealed class LobbySlotInfo
@@ -242,7 +243,7 @@ namespace ZeroHourCoopLauncher
         public string Code { get; set; }
         public string VanillaName { get; set; }
         public string ContraName { get; set; }
-        public string Display(bool isContra) { return isContra ? ContraName : VanillaName; }
+        public string Display(bool isContra) { return L.T(isContra ? ContraName : VanillaName); }
     }
 
     public static class FactionCatalog
@@ -371,6 +372,7 @@ namespace ZeroHourCoopLauncher
                 cfg.Height = GetInt(dict, "height", cfg.Height);
                 cfg.Windowed = GetBool(dict, "windowed", cfg.Windowed);
                 cfg.AutoLaunch = GetBool(dict, "autoLaunch", cfg.AutoLaunch);
+                cfg.Language = GetStr(dict, "language", cfg.Language);
             }
             catch { }
             return cfg;
@@ -390,6 +392,7 @@ namespace ZeroHourCoopLauncher
             sb.AppendFormat("  \"width\": {0},\r\n", cfg.Width);
             sb.AppendFormat("  \"height\": {0},\r\n", cfg.Height);
             sb.AppendFormat("  \"windowed\": {0},\r\n", cfg.Windowed ? "true" : "false");
+            sb.AppendFormat("  \"language\": {0},\r\n", JsonEscape(cfg.Language ?? ""));
             sb.AppendFormat("  \"autoLaunch\": {0}", cfg.AutoLaunch ? "true" : "false");
             if (!string.IsNullOrWhiteSpace(cfg.AdminToken))
                 sb.AppendFormat(",\r\n  \"adminToken\": {0}\r\n", JsonEscape(cfg.AdminToken));

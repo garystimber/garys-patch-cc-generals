@@ -107,6 +107,12 @@ namespace ZeroHourCoopLauncher
         private Border _boxActions;
         private TextBlock _txtModTileTitle;
         private TextBlock _txtModTileSub;
+        private TextBlock _txtLatestVersion;
+        private Button _btnUpdate;
+        private Updater.ReleaseInfo _latestRelease;
+        private bool _updateChecked;
+        private bool _updating;
+        private int _updatePct;
 
         public MainWindow(AppPaths paths)
         {
@@ -126,6 +132,7 @@ namespace ZeroHourCoopLauncher
             Foreground = Theme.TextPrimary;
             FontFamily = new FontFamily("Segoe UI");
 
+            L.SetLanguage(_cfg.Language);
             Content = BuildRootUi();
             ApplyInitialValues();
             ShowPage("lobby");
@@ -150,6 +157,7 @@ namespace ZeroHourCoopLauncher
                 await StartOwnLobbyAsync(true);
                 await RefreshServerListsAsync();
             };
+            Loaded += async (s, e) => await CheckForUpdatesAsync(true);
 
             Closing += (s, e) =>
             {
@@ -202,8 +210,8 @@ namespace ZeroHourCoopLauncher
             g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
-            _tabHost = MakeTab("Host a local game", () => ShowPage("lobby"));
-            _tabFind = MakeTab("Find a lobby/server", () => ShowPage("find"));
+            _tabHost = MakeTab(L.T("Host a local game"), () => ShowPage("lobby"));
+            _tabFind = MakeTab(L.T("Find a lobby/server"), () => ShowPage("find"));
             tabs.Children.Add(_tabHost);
             tabs.Children.Add(_tabFind);
             g.Children.Add(tabs);
@@ -284,12 +292,12 @@ namespace ZeroHourCoopLauncher
             Place(g, title, 0);
 
             var actions = new StackPanel();
-            _btnStartMatch = MakeSideButton("Start match", true, async () => await AdminStartMatchAsync());
-            _btnRejoin = MakeSideButton("Rejoin match", true, () => { LaunchClaimedGame(false); return Task.CompletedTask; });
-            _btnReady = MakeSideButton("Ready up", false, async () => await ToggleReadyAsync());
-            _btnSpectate = MakeSideButton("Spectate", false, () => { LaunchSpectator(); return Task.CompletedTask; });
-            _btnStopMatch = MakeSideButton("Stop match", false, async () => await AdminStopMatchAsync());
-            _btnLeave = MakeSideButton("Leave lobby", false, async () => await LeaveLobbyAsync());
+            _btnStartMatch = MakeSideButton(L.T("Start match"), true, async () => await AdminStartMatchAsync());
+            _btnRejoin = MakeSideButton(L.T("Rejoin match"), true, () => { LaunchClaimedGame(false); return Task.CompletedTask; });
+            _btnReady = MakeSideButton(L.T("Ready up"), false, async () => await ToggleReadyAsync());
+            _btnSpectate = MakeSideButton(L.T("Spectate"), false, () => { LaunchSpectator(); return Task.CompletedTask; });
+            _btnStopMatch = MakeSideButton(L.T("Stop match"), false, async () => await AdminStopMatchAsync());
+            _btnLeave = MakeSideButton(L.T("Leave lobby"), false, async () => await LeaveLobbyAsync());
             foreach (var b in new[] { _btnStartMatch, _btnRejoin, _btnReady, _btnSpectate, _btnStopMatch, _btnLeave })
                 actions.Children.Add(b);
             _boxActions = new Border
@@ -303,7 +311,7 @@ namespace ZeroHourCoopLauncher
             };
             Place(g, _boxActions, 1);
 
-            _btnOptions = new Button { Content = "Options", Style = Res("GoldButton"), Height = 36, FontSize = 15, Margin = new Thickness(0, 0, 0, 10) };
+            _btnOptions = new Button { Content = L.T("Options"), Style = Res("GoldButton"), Height = 36, FontSize = 15, Margin = new Thickness(0, 0, 0, 10) };
             _btnOptions.Click += (s, e) => ShowPage(_page == "options" ? "lobby" : "options");
             Place(g, _btnOptions, 2);
 
@@ -323,7 +331,7 @@ namespace ZeroHourCoopLauncher
             tile.Child = tileSp;
             Place(g, tile, 3);
 
-            var exit = new Button { Content = "Exit launcher", Style = Res("GoldButton"), Height = 36, FontSize = 15 };
+            var exit = new Button { Content = L.T("Exit launcher"), Style = Res("GoldButton"), Height = 36, FontSize = 15 };
             exit.Click += (s, e) => Close();
             Place(g, exit, 4);
 
@@ -335,16 +343,13 @@ namespace ZeroHourCoopLauncher
                 Padding = new Thickness(8)
             };
             var verSp = new StackPanel();
-            verSp.Children.Add(new TextBlock { Text = "Version: " + LauncherVersion, FontSize = 13, Margin = new Thickness(0, 0, 0, 4) });
-            verSp.Children.Add(new TextBlock { Text = "Latest version: —", FontSize = 13, Margin = new Thickness(0, 0, 0, 6) });
-            verSp.Children.Add(new Button
-            {
-                Content = "Update!",
-                Style = Res("GoldButton"),
-                Height = 30,
-                IsEnabled = false,
-                ToolTip = "Updating from the launcher is not ready yet."
-            });
+            verSp.Children.Add(new TextBlock { Text = L.F("Version: {0}", LauncherVersion), FontSize = 13, Margin = new Thickness(0, 0, 0, 4) });
+            _txtLatestVersion = new TextBlock { FontSize = 13, Margin = new Thickness(0, 0, 0, 6), TextWrapping = TextWrapping.Wrap };
+            verSp.Children.Add(_txtLatestVersion);
+            _btnUpdate = new Button { Content = L.T("Update!"), Style = Res("GoldButton"), Height = 30, IsEnabled = false };
+            _btnUpdate.Click += async (s, e) => await RunUpdateAsync();
+            verSp.Children.Add(_btnUpdate);
+            RenderUpdateState();
             ver.Child = verSp;
             Place(g, ver, 7);
 
@@ -380,17 +385,17 @@ namespace ZeroHourCoopLauncher
             _pnlLobbyEmpty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             _pnlLobbyEmpty.Children.Add(new TextBlock
             {
-                Text = "OPENING YOUR LOBBY…",
+                Text = L.T("OPENING YOUR LOBBY…"),
                 FontFamily = Theme.TitleFont,
                 FontSize = 30,
                 Foreground = Theme.TitleGold,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 0, 0, 20)
             });
-            var hostBtn = new Button { Content = "Try again", Style = Res("GoldPrimary"), Width = 280, Height = 52, FontSize = 18 };
+            var hostBtn = new Button { Content = L.T("Try again"), Style = Res("GoldPrimary"), Width = 280, Height = 52, FontSize = 18 };
             hostBtn.Click += async (s, e) => await ToggleLocalHostAsync();
             _pnlLobbyEmpty.Children.Add(hostBtn);
-            var findBtn = new Button { Content = "Find a lobby/server", Style = Res("GoldButton"), Width = 280, Height = 40, Margin = new Thickness(0, 10, 0, 0) };
+            var findBtn = new Button { Content = L.T("Find a lobby/server"), Style = Res("GoldButton"), Width = 280, Height = 40, Margin = new Thickness(0, 10, 0, 0) };
             findBtn.Click += (s, e) => ShowPage("find");
             _pnlLobbyEmpty.Children.Add(findBtn);
             page.Children.Add(_pnlLobbyEmpty);
@@ -410,7 +415,7 @@ namespace ZeroHourCoopLauncher
             _txtLobbyName = new TextBlock { FontSize = 16, FontWeight = FontWeights.Bold, Foreground = Theme.GoldLight, VerticalAlignment = VerticalAlignment.Center };
             _btnRename = new Button
             {
-                Content = "Rename",
+                Content = L.T("Rename"),
                 Style = Res("GoldButton"),
                 Height = 24,
                 FontSize = 12,
@@ -439,7 +444,7 @@ namespace ZeroHourCoopLauncher
 
             // Settings row: map, mod, invite, spectators
             var set = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
-            set.Children.Add(MakeLabel("Map", 6));
+            set.Children.Add(MakeLabel(L.T("Map"), 6));
             var mapBox = new Grid { Width = 190, Height = 30, Margin = new Thickness(0, 0, 12, 0) };
             _cmbMapAdmin = new ComboBox { Visibility = Visibility.Collapsed };
             _cmbMapAdmin.SelectionChanged += async (s, e) => { if (!_suppressUiEvents) await AdminUpdateMapAsync(); };
@@ -448,7 +453,7 @@ namespace ZeroHourCoopLauncher
             mapBox.Children.Add(_txtMapReadonly);
             set.Children.Add(mapBox);
 
-            set.Children.Add(MakeLabel("Mod", 6));
+            set.Children.Add(MakeLabel(L.T("Mod"), 6));
             var modBox = new Grid { Width = 190, Height = 30, Margin = new Thickness(0, 0, 12, 0) };
             _cmbModAdmin = new ComboBox { Visibility = Visibility.Collapsed };
             _cmbModAdmin.SelectionChanged += async (s, e) => { if (!_suppressUiEvents) await AdminUpdateModAsync(); };
@@ -457,11 +462,11 @@ namespace ZeroHourCoopLauncher
             modBox.Children.Add(_txtModReadonly);
             set.Children.Add(modBox);
 
-            _btnCopyInvite = new Button { Content = "Copy invite", Style = Res("GoldButton"), Height = 30, FontSize = 14, Margin = new Thickness(0, 0, 10, 0) };
+            _btnCopyInvite = new Button { Content = L.T("Copy invite"), Style = Res("GoldButton"), Height = 30, FontSize = 14, Margin = new Thickness(0, 0, 10, 0) };
             _btnCopyInvite.Click += (s, e) => CopyInvite();
             set.Children.Add(_btnCopyInvite);
 
-            _chkAllowSpec = new CheckBox { Content = "Allow spectators", VerticalAlignment = VerticalAlignment.Center, Height = 30 };
+            _chkAllowSpec = new CheckBox { Content = L.T("Allow spectators"), VerticalAlignment = VerticalAlignment.Center, Height = 30 };
             _chkAllowSpec.Checked += async (s, e) => { if (!_suppressUiEvents) await AdminSetAllowSpectatorsAsync(true); };
             _chkAllowSpec.Unchecked += async (s, e) => { if (!_suppressUiEvents) await AdminSetAllowSpectatorsAsync(false); };
             set.Children.Add(_chkAllowSpec);
@@ -469,7 +474,7 @@ namespace ZeroHourCoopLauncher
 
             var hdr = MakeSlotGrid();
             hdr.Margin = new Thickness(10, 0, 10, 4);
-            string[] heads = { "#", "PLAYER", "GENERAL", "TEAM", "STATUS" };
+            string[] heads = { "#", L.T("PLAYER"), L.T("GENERAL"), L.T("TEAM"), L.T("STATUS") };
             for (int i = 0; i < heads.Length; i++)
             {
                 var tb = new TextBlock { Text = heads[i], FontSize = 11, Foreground = Theme.TextMuted, HorizontalAlignment = i == 4 ? HorizontalAlignment.Center : HorizontalAlignment.Left };
@@ -491,8 +496,8 @@ namespace ZeroHourCoopLauncher
             var g = new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(210) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(122) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
             return g;
         }
@@ -518,7 +523,7 @@ namespace ZeroHourCoopLauncher
             page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
             var nickRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-            var lblNick = MakeLabel("Your Nickname:", 8);
+            var lblNick = MakeLabel(L.T("Your Nickname:"), 8);
             lblNick.Width = 110;
             nickRow.Children.Add(lblNick);
             _txtPlayerName = MakeNickBox();
@@ -530,16 +535,16 @@ namespace ZeroHourCoopLauncher
             addrRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             addrRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             addrRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            addrRow.Children.Add(MakeLabel("Server address", 8));
+            addrRow.Children.Add(MakeLabel(L.T("Server address"), 8));
             _txtServerAddr = new TextBox { Height = 32, Margin = new Thickness(0, 0, 8, 0), ToolTip = "IP:port" };
             _txtServerAddr.KeyDown += async (s, e) => { if (e.Key == Key.Enter) await ConnectTypedAddressAsync(); };
             Grid.SetColumn(_txtServerAddr, 1);
             addrRow.Children.Add(_txtServerAddr);
-            var btnConnect = new Button { Content = "Connect", Style = Res("GoldButton"), Height = 32, Margin = new Thickness(0, 0, 8, 0) };
+            var btnConnect = new Button { Content = L.T("Connect"), Style = Res("GoldButton"), Height = 32, Margin = new Thickness(0, 0, 8, 0) };
             btnConnect.Click += async (s, e) => await ConnectTypedAddressAsync();
             Grid.SetColumn(btnConnect, 2);
             addrRow.Children.Add(btnConnect);
-            var btnRefresh = new Button { Content = "Refresh", Style = Res("GoldButton"), Height = 32 };
+            var btnRefresh = new Button { Content = L.T("Refresh"), Style = Res("GoldButton"), Height = 32 };
             btnRefresh.Click += async (s, e) => await RefreshServerListsAsync();
             Grid.SetColumn(btnRefresh, 3);
             addrRow.Children.Add(btnRefresh);
@@ -602,7 +607,7 @@ namespace ZeroHourCoopLauncher
             var sp = new StackPanel();
 
             var nickRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
-            var lbl = MakeLabel("Your Nickname:", 8);
+            var lbl = MakeLabel(L.T("Your Nickname:"), 8);
             lbl.Width = 130;
             nickRow.Children.Add(lbl);
             _txtNickOpt = MakeNickBox();
@@ -613,18 +618,18 @@ namespace ZeroHourCoopLauncher
             dirRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(138) });
             dirRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             dirRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            dirRow.Children.Add(MakeLabel("Zero Hour folder", 8));
+            dirRow.Children.Add(MakeLabel(L.T("Zero Hour folder"), 8));
             _txtGameDir = new TextBox { Height = 32, IsReadOnly = true, Margin = new Thickness(0, 0, 8, 0), FontSize = 13 };
             Grid.SetColumn(_txtGameDir, 1);
             dirRow.Children.Add(_txtGameDir);
-            var browse = new Button { Content = "Browse", Style = Res("GoldButton"), Height = 32 };
+            var browse = new Button { Content = L.T("Browse"), Style = Res("GoldButton"), Height = 32 };
             browse.Click += (s, e) => BrowseGameDir();
             Grid.SetColumn(browse, 2);
             dirRow.Children.Add(browse);
             sp.Children.Add(dirRow);
 
             var resRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
-            var resLbl = MakeLabel("Resolution", 8);
+            var resLbl = MakeLabel(L.T("Resolution"), 8);
             resLbl.Width = 130;
             resRow.Children.Add(resLbl);
             _cmbRes = new ComboBox { Width = 160, Height = 30 };
@@ -633,8 +638,26 @@ namespace ZeroHourCoopLauncher
             resRow.Children.Add(_cmbRes);
             sp.Children.Add(resRow);
 
-            _chkWindowed = new CheckBox { Content = "Windowed", Margin = new Thickness(0, 0, 0, 8) };
-            _chkAutoLaunch = new CheckBox { Content = "Open the game when the match starts", Margin = new Thickness(0, 0, 0, 14) };
+            // TheSuperHackers @feature QA 2026-12-19 Launcher language: English, Russian, Ukrainian, Kazakh.
+            var langRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+            var langLbl = MakeLabel(L.T("Language"), 8);
+            langLbl.Width = 130;
+            langRow.Children.Add(langLbl);
+            var cmbLang = new ComboBox { Width = 160, Height = 30 };
+            for (int i = 0; i < L.Codes.Length; i++) cmbLang.Items.Add(new ComboBoxItem { Content = L.Names[i], Tag = L.Codes[i] });
+            cmbLang.SelectedIndex = Math.Max(0, Array.IndexOf(L.Codes, L.Lang));
+            cmbLang.SelectionChanged += (s, e) =>
+            {
+                var item = cmbLang.SelectedItem as ComboBoxItem;
+                string code = item != null ? item.Tag as string : null;
+                if (!string.IsNullOrEmpty(code) && code != L.Lang)
+                    Dispatcher.BeginInvoke(new Action(() => ApplyLanguage(code)));
+            };
+            langRow.Children.Add(cmbLang);
+            sp.Children.Add(langRow);
+
+            _chkWindowed = new CheckBox { Content = L.T("Windowed"), Margin = new Thickness(0, 0, 0, 8) };
+            _chkAutoLaunch = new CheckBox { Content = L.T("Open the game when the match starts"), Margin = new Thickness(0, 0, 0, 14) };
             foreach (var cb in new[] { _chkWindowed, _chkAutoLaunch })
             {
                 cb.Checked += (s, e) => { if (!_suppressUiEvents) SaveConfig(); };
@@ -643,22 +666,22 @@ namespace ZeroHourCoopLauncher
             }
 
             var adminRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 14) };
-            var adminLbl = MakeLabel("Admin token", 8);
+            var adminLbl = MakeLabel(L.T("Admin token"), 8);
             adminLbl.Width = 130;
             adminRow.Children.Add(adminLbl);
-            _pwdAdmin = new PasswordBox { Width = 220, Height = 32, Margin = new Thickness(0, 0, 8, 0), ToolTip = "ADMIN_TOKEN of an online server you run" };
+            _pwdAdmin = new PasswordBox { Width = 220, Height = 32, Margin = new Thickness(0, 0, 8, 0), ToolTip = L.T("ADMIN_TOKEN of an online server you run") };
             adminRow.Children.Add(_pwdAdmin);
-            _btnAdminToggle = new Button { Content = "Unlock admin", Style = Res("GoldButton"), Height = 32 };
+            _btnAdminToggle = new Button { Content = L.T("Unlock admin"), Style = Res("GoldButton"), Height = 32 };
             _btnAdminToggle.Click += async (s, e) => await ToggleAdminAsync();
             adminRow.Children.Add(_btnAdminToggle);
             sp.Children.Add(adminRow);
 
-            sp.Children.Add(new TextBlock { Text = "Tools", FontSize = 15, FontWeight = FontWeights.Bold, Foreground = Theme.GoldLight, Margin = new Thickness(0, 0, 0, 6) });
+            sp.Children.Add(new TextBlock { Text = L.T("Tools"), FontSize = 15, FontWeight = FontWeights.Bold, Foreground = Theme.GoldLight, Margin = new Thickness(0, 0, 0, 6) });
             var tools = new StackPanel { Orientation = Orientation.Horizontal };
-            _btnVc = new Button { Content = "Install VC++ x86", Style = Res("GoldButton"), Height = 32, Margin = new Thickness(0, 0, 8, 0) };
+            _btnVc = new Button { Content = L.T("Install VC++ x86"), Style = Res("GoldButton"), Height = 32, Margin = new Thickness(0, 0, 8, 0) };
             _btnVc.Click += (s, e) => { try { Process.Start("https://aka.ms/vs/17/release/vc_redist.x86.exe"); } catch { } };
             tools.Children.Add(_btnVc);
-            var logs = new Button { Content = "Open logs folder", Style = Res("GoldButton"), Height = 32 };
+            var logs = new Button { Content = L.T("Open logs folder"), Style = Res("GoldButton"), Height = 32 };
             logs.Click += (s, e) => OpenLogsFolder();
             tools.Children.Add(logs);
             sp.Children.Add(tools);
@@ -674,14 +697,14 @@ namespace ZeroHourCoopLauncher
             var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             sp.Children.Add(new TextBlock
             {
-                Text = "CONNECTION LOST",
+                Text = L.T("CONNECTION LOST"),
                 FontFamily = Theme.TitleFont,
                 FontSize = 44,
                 Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FFB060")),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 0, 0, 28)
             });
-            var btn = new Button { Content = "Reconnect", Style = Res("GoldPrimary"), Width = 280, Height = 56, FontSize = 20 };
+            var btn = new Button { Content = L.T("Reconnect"), Style = Res("GoldPrimary"), Width = 280, Height = 56, FontSize = 20 };
             btn.Click += (s, e) => LaunchClaimedGame(false);
             sp.Children.Add(btn);
             page.Children.Add(sp);
@@ -728,6 +751,76 @@ namespace ZeroHourCoopLauncher
         }
 
         // ==================== INIT ====================
+        // ==================== AUTO-UPDATE ====================
+        private bool UpdateAvailable()
+        {
+            return _latestRelease != null && !string.IsNullOrEmpty(_latestRelease.ZipUrl) &&
+                Updater.IsNewer(_latestRelease.Tag, LauncherVersion) && !_paths.IsRepoMode;
+        }
+
+        private void RenderUpdateState()
+        {
+            if (_txtLatestVersion == null) return;
+            if (_updating)
+                _txtLatestVersion.Text = L.F("Downloading update… {0}%", _updatePct);
+            else if (!_updateChecked)
+                _txtLatestVersion.Text = L.T("Checking for updates…");
+            else if (_latestRelease == null)
+                _txtLatestVersion.Text = L.F("Latest version: {0}", "—");
+            else
+                _txtLatestVersion.Text = L.F("Latest version: {0}", _latestRelease.Tag);
+            _txtLatestVersion.ToolTip = _updateChecked && _latestRelease == null ? L.T("Could not check for updates.") :
+                (_updateChecked && !UpdateAvailable() ? L.T("You have the latest version.") : null);
+            _btnUpdate.IsEnabled = !_updating && UpdateAvailable();
+        }
+
+        private async Task CheckForUpdatesAsync(bool askIfNewer)
+        {
+            if (_previewMode) return;
+            _latestRelease = await Updater.CheckLatestAsync();
+            _updateChecked = true;
+            RenderUpdateState();
+            AppendLog("[Update] latest=" + (_latestRelease != null ? _latestRelease.Tag : "unknown") + " current=" + LauncherVersion);
+            if (askIfNewer && UpdateAvailable())
+                await RunUpdateAsync();
+        }
+
+        private async Task RunUpdateAsync()
+        {
+            if (_updating || !UpdateAvailable()) return;
+            if (Process.GetProcessesByName("generalszh").Length > 0) { ShowActionError(L.T("Close Zero Hour before updating.")); return; }
+            var ans = MessageBox.Show(L.F("Version {0} is available. Update now?\nThe launcher will close and reopen.", _latestRelease.Tag),
+                "Gary's Patch", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (ans != MessageBoxResult.Yes) return;
+            _updating = true; _updatePct = 0; RenderUpdateState();
+            try
+            {
+                string dir = await Updater.DownloadAsync(_latestRelease, p => Dispatcher.BeginInvoke(new Action(() => { _updatePct = p; RenderUpdateState(); })));
+                AppendLog("[Update] applying " + _latestRelease.Tag + " from " + _latestRelease.ZipName);
+                Updater.ApplyAndRestart(dir, _paths.RootDir);
+                Application.Current.Shutdown();
+            }
+            catch (Exception ex)
+            {
+                _updating = false; RenderUpdateState();
+                ShowActionError(L.F("Update failed: {0}", ex.Message));
+            }
+        }
+
+        // Rebuild the whole window in the new language; lobby state comes back from the last server status.
+        private void ApplyLanguage(string code)
+        {
+            _cfg.Language = code;
+            L.SetLanguage(code);
+            SaveConfig();
+            string page = _page;
+            Content = BuildRootUi();
+            ApplyInitialValues();
+            ShowPage(page);
+            if (_lastStatus != null && _lastStatus.Online) ApplyServerStatus(_lastStatus); else RenderDisconnectedState();
+            RenderServerList();
+        }
+
         private void ApplyInitialValues()
         {
             _suppressUiEvents = true;
@@ -743,21 +836,21 @@ namespace ZeroHourCoopLauncher
             _pwdAdmin.Password = _cfg.AdminToken ?? "";
             UpdateGameDirBox();
             bool vc = SystemHelper.IsVcRedistX86Installed();
-            _btnVc.Content = vc ? "VC++ x86 installed" : "Install VC++ x86";
+            _btnVc.Content = vc ? L.T("VC++ x86 installed") : L.T("Install VC++ x86");
             _suppressUiEvents = false;
         }
 
         private void UpdateGameDirBox()
         {
             bool ok = !string.IsNullOrEmpty(_cfg.GameDir) && File.Exists(Path.Combine(_cfg.GameDir, "INIZH.big"));
-            _txtGameDir.Text = ok ? _cfg.GameDir : "Not found — click Browse";
+            _txtGameDir.Text = ok ? _cfg.GameDir : L.T("Not found — click Browse");
             _txtGameDir.Foreground = ok ? Theme.TextPrimary : Theme.AccentOrange;
         }
 
         private bool RequireNick()
         {
             if (!string.IsNullOrEmpty(GetCleanPlayerName())) return true;
-            ShowActionError("Enter your nickname first.");
+            ShowActionError(L.T("Enter your nickname first."));
             ShowPage("find");
             _txtPlayerName.Focus();
             return false;
@@ -810,7 +903,7 @@ namespace ZeroHourCoopLauncher
             }
             if (string.IsNullOrEmpty(_cfg.GameDir) || !File.Exists(Path.Combine(_cfg.GameDir, "INIZH.big")))
             {
-                if (!quiet) { ShowActionError("Pick your Zero Hour folder first (Options → Zero Hour folder → Browse)."); ShowPage("options"); }
+                if (!quiet) { ShowActionError(L.T("Pick your Zero Hour folder first (Options → Zero Hour folder → Browse).")); ShowPage("options"); }
                 return;
             }
             if (!File.Exists(_paths.GeneralsExe))
@@ -821,7 +914,7 @@ namespace ZeroHourCoopLauncher
 
             try
             {
-                var host = new LocalLobbyServer(GetCleanPlayerName() + "'s game", _paths.GeneralsExe, _cfg.GameDir, _localMods, _cfg.LocalHostPort, AppendLog);
+                var host = new LocalLobbyServer(L.F("{0}'s game", GetCleanPlayerName()), _paths.GeneralsExe, _cfg.GameDir, _localMods, _cfg.LocalHostPort, AppendLog);
                 host.Start();
                 _localHost = host;
                 _isOnlineMode = false;
@@ -836,7 +929,7 @@ namespace ZeroHourCoopLauncher
             }
             catch (Exception ex)
             {
-                ShowActionError("Could not start the game:\n" + ex.Message);
+                ShowActionError(L.F("Could not start the game:\n{0}", ex.Message));
             }
         }
 
@@ -845,7 +938,7 @@ namespace ZeroHourCoopLauncher
             if (!IsLocalHostActive() || _lastStatus == null) return;
             var dlg = new Window
             {
-                Title = "Rename",
+                Title = L.T("Rename"),
                 Width = 380,
                 Height = 150,
                 Owner = this,
@@ -858,8 +951,8 @@ namespace ZeroHourCoopLauncher
             var tb = new TextBox { Text = _lastStatus.ServerName, MaxLength = 32, Margin = new Thickness(0, 0, 0, 12) };
             sp.Children.Add(tb);
             var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            var ok = new Button { Content = "Save", Style = Res("GoldPrimary"), Height = 32, IsDefault = true, Margin = new Thickness(0, 0, 8, 0) };
-            var cancel = new Button { Content = "Cancel", Style = Res("GoldButton"), Height = 32, IsCancel = true };
+            var ok = new Button { Content = L.T("Save"), Style = Res("GoldPrimary"), Height = 32, IsDefault = true, Margin = new Thickness(0, 0, 8, 0) };
+            var cancel = new Button { Content = L.T("Cancel"), Style = Res("GoldButton"), Height = 32, IsCancel = true };
             ok.Click += (s, e) => { dlg.DialogResult = true; };
             row.Children.Add(ok);
             row.Children.Add(cancel);
@@ -892,9 +985,9 @@ namespace ZeroHourCoopLauncher
             try
             {
                 Clipboard.SetText(invite);
-                _btnCopyInvite.Content = "Copied!";
+                _btnCopyInvite.Content = L.T("Copied!");
                 var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-                t.Tick += (s, e) => { _btnCopyInvite.Content = "Copy invite"; t.Stop(); };
+                t.Tick += (s, e) => { _btnCopyInvite.Content = L.T("Copy invite"); t.Stop(); };
                 t.Start();
             }
             catch { }
@@ -937,11 +1030,11 @@ namespace ZeroHourCoopLauncher
             if (_pnlServerList == null) return;
             _pnlServerList.Children.Clear();
 
-            _pnlServerList.Children.Add(MakeGroupTitle("Online servers"));
+            _pnlServerList.Children.Add(MakeGroupTitle(L.T("Online servers")));
             string online = (_cfg.OnlineServer ?? "").Trim();
             if (string.IsNullOrEmpty(online))
             {
-                _pnlServerList.Children.Add(MakeEmptyRow("None yet. Type a server address above and press Connect."));
+                _pnlServerList.Children.Add(MakeEmptyRow(L.T("None yet. Type a server address above and press Connect.")));
             }
             else
             {
@@ -954,14 +1047,14 @@ namespace ZeroHourCoopLauncher
                 }
                 else
                 {
-                    _pnlServerList.Children.Add(MakeServerRow(online, "Not answering", "—", -1, online, "offline", false));
+                    _pnlServerList.Children.Add(MakeServerRow(online, L.T("Not answering"), "—", -1, online, "offline", false));
                 }
             }
 
-            _pnlServerList.Children.Add(MakeGroupTitle("Local network"));
+            _pnlServerList.Children.Add(MakeGroupTitle(L.T("Local network")));
             var lan = _lanServers.Where(x => !x.IsSelfHosted).ToList();
             if (lan.Count == 0)
-                _pnlServerList.Children.Add(MakeEmptyRow("No games found on your network."));
+                _pnlServerList.Children.Add(MakeEmptyRow(L.T("No games found on your network.")));
             foreach (var s in lan)
                 _pnlServerList.Children.Add(MakeServerRow(s.Name, Describe(s.Map, s.Mod, s.State, 0),
                     s.HumansClaimed + "/" + s.HumanSlots, s.PingMs, s.Address, s.State, true));
@@ -972,7 +1065,7 @@ namespace ZeroHourCoopLauncher
             var parts = new List<string>();
             if (!string.IsNullOrEmpty(map)) parts.Add(map);
             parts.Add(string.IsNullOrEmpty(mod) ? "Vanilla" : mod);
-            if (state == "in_match" || state == "waiting" || state == "starting") parts.Add("in match");
+            if (state == "in_match" || state == "waiting" || state == "starting") parts.Add(L.T("state|in match"));
             if (protocol > 0) parts.Add("v" + protocol);
             return string.Join(" · ", parts);
         }
@@ -1031,8 +1124,9 @@ namespace ZeroHourCoopLauncher
 
             bool connected = string.Equals(address, _activeServerAddr, StringComparison.OrdinalIgnoreCase) && _lastStatus != null && _lastStatus.Online;
             bool running = state == "in_match" || state == "waiting" || state == "starting";
-            string label = connected ? "Open" : state == "offline" ? "Retry" : running ? (allowSpec ? "Watch" : "In match") : "Join";
-            var btn = new Button { Content = label, Style = Res("GoldButton"), Height = 30, FontSize = 13, IsEnabled = label != "In match" };
+            bool inMatchOnly = !connected && state != "offline" && running && !allowSpec;
+            string label = connected ? L.T("btn|Open") : state == "offline" ? L.T("Retry") : running ? (allowSpec ? L.T("Watch") : L.T("In match")) : L.T("Join");
+            var btn = new Button { Content = label, Style = Res("GoldButton"), Height = 30, FontSize = 13, IsEnabled = !inMatchOnly };
             string addr = address;
             btn.Click += async (s, e) =>
             {
@@ -1078,8 +1172,8 @@ namespace ZeroHourCoopLauncher
             }
             else
             {
-                string err = _lastStatus != null && !string.IsNullOrEmpty(_lastStatus.Error) ? _lastStatus.Error : "no answer";
-                ShowActionError("Could not reach " + address + " (" + err + ").");
+                string err = _lastStatus != null && !string.IsNullOrEmpty(_lastStatus.Error) ? _lastStatus.Error : L.T("no answer");
+                ShowActionError(L.F("Could not reach {0} ({1}).", address, err));
                 _activeServerAddr = "";
                 _lastStatus = null;
                 await StartOwnLobbyAsync(true);
@@ -1127,14 +1221,14 @@ namespace ZeroHourCoopLauncher
             _renderedLobbySig = "";
             await PollActiveServerAsync();
             if (_isOnlineMode && _lastStatus != null && _lastStatus.Online && !_lastStatus.IsAdmin && !string.IsNullOrEmpty(_cfg.AdminToken))
-                ShowActionError("The server did not accept that admin token.");
+                ShowActionError(L.T("The server did not accept that admin token."));
             UpdateAdminButton();
         }
 
         private void UpdateAdminButton()
         {
             bool admin = _isOnlineMode && _lastStatus != null && _lastStatus.IsAdmin;
-            _btnAdminToggle.Content = admin ? "Lock admin" : "Unlock admin";
+            _btnAdminToggle.Content = admin ? L.T("Lock admin") : L.T("Unlock admin");
         }
 
         // ==================== POLLING & RENDERING ====================
@@ -1161,7 +1255,7 @@ namespace ZeroHourCoopLauncher
             if (st == null || !st.Online || st.Lobby == null)
             {
                 RenderDisconnectedState();
-                _txtBottomState.Text = "Lost the server — trying again…";
+                _txtBottomState.Text = L.T("Lost the server — trying again…");
                 _txtBottomState.Foreground = Theme.AccentOrange;
                 return;
             }
@@ -1278,19 +1372,19 @@ namespace ZeroHourCoopLauncher
             bool localHost = IsLocalHostActive();
 
             // Header
-            _txtLobbyName.Text = string.IsNullOrEmpty(st.ServerName) ? "Lobby" : st.ServerName;
+            _txtLobbyName.Text = string.IsNullOrEmpty(st.ServerName) ? L.T("Lobby") : st.ServerName;
             _btnRename.Visibility = localHost && canAdminEdit ? Visibility.Visible : Visibility.Collapsed;
-            string where = localHost ? "Hosted on this PC" : (_isOnlineMode ? "Online server" : "Local network");
-            _txtLobbySub.Text = string.Format("{0} · Map: {1} · Mod: {2} · Seed {3}", where, st.Lobby.Map,
+            string where = localHost ? L.T("Hosted on this PC") : (_isOnlineMode ? L.T("Online server") : L.T("Local network"));
+            _txtLobbySub.Text = L.F("{0} · Map: {1} · Mod: {2} · Seed {3}", where, st.Lobby.Map,
                 string.IsNullOrEmpty(st.Lobby.Mod) ? "Vanilla" : st.Lobby.Mod, st.Lobby.Seed);
-            _txtPing.Text = "ONLINE · " + st.PingMs + " MS";
+            _txtPing.Text = L.F("ONLINE · {0} MS", st.PingMs);
             SetModTile(st.Lobby.Mod);
 
             var localMatch = ModMatcher.FindLocalMod(st.Lobby.Mod, _localMods);
-            _txtModCompat.Text = localMatch != null ? "MOD READY" : "MOD MISSING";
+            _txtModCompat.Text = localMatch != null ? L.T("MOD READY") : L.T("MOD MISSING");
             _txtModCompat.Foreground = localMatch != null ? Theme.AccentGreen : Theme.AccentRed;
             _badgeMod.BorderBrush = _txtModCompat.Foreground;
-            _badgeMod.ToolTip = localMatch != null ? null : "Install \"" + st.Lobby.Mod + "\" with GenLauncher to play in this game.";
+            _badgeMod.ToolTip = localMatch != null ? null : L.F("Install \"{0}\" with GenLauncher to play in this game.", st.Lobby.Mod);
 
             // Settings row
             _suppressUiEvents = true;
@@ -1348,7 +1442,7 @@ namespace ZeroHourCoopLauncher
 
         private static string AiName(string role)
         {
-            return role == "ai_easy" ? "Easy Army" : role == "ai_medium" ? "Medium Army" : "Hard Army";
+            return role == "ai_easy" ? L.T("Easy Army") : role == "ai_medium" ? L.T("Medium Army") : L.T("Hard Army");
         }
 
         private Border BuildSlotRow(int index, LobbySlotInfo slot, VdsStatusResult st, LobbySlotInfo mySlot, bool isContra, bool canAdminEdit, bool isIdle, bool withinMap)
@@ -1385,11 +1479,11 @@ namespace ZeroHourCoopLauncher
                 var cmb = new ComboBox { Height = 26, Margin = new Thickness(0, 0, 8, 0) };
                 bool otherHuman = !closed && slot.IsClaimed;
                 if (otherHuman) cmb.Items.Add(new ComboBoxItem { Content = slot.PlayerName, Tag = "keep" });
-                if (otherHuman) cmb.Items.Add(new ComboBoxItem { Content = "Kick", Tag = "kick" });
+                if (otherHuman) cmb.Items.Add(new ComboBoxItem { Content = L.T("Kick"), Tag = "kick" });
                 for (int i = 0; i < SeatRoles.Length; i++)
                 {
                     if (otherHuman && SeatRoles[i] == "human") continue;
-                    cmb.Items.Add(new ComboBoxItem { Content = SeatNames[i], Tag = SeatRoles[i] });
+                    cmb.Items.Add(new ComboBoxItem { Content = L.T(SeatNames[i]), Tag = SeatRoles[i] });
                 }
                 string current = otherHuman ? "keep" : closed ? "closed" : slot.Role;
                 cmb.SelectedItem = cmb.Items.Cast<ComboBoxItem>().FirstOrDefault(x => (string)x.Tag == current);
@@ -1410,14 +1504,14 @@ namespace ZeroHourCoopLauncher
                 string text;
                 Brush color = Theme.TextPrimary;
                 FontWeight weight = FontWeights.Normal;
-                if (closed) { text = "Closed"; color = Theme.TextMuted; }
+                if (closed) { text = L.T("Closed"); color = Theme.TextMuted; }
                 else if (slot.IsClaimed)
                 {
-                    text = slot.PlayerName + (index == 0 && IsHostSlotOwner(st) ? " ★" : "") + (isMe ? " (you)" : "");
+                    text = slot.PlayerName + (index == 0 && IsHostSlotOwner(st) ? " ★" : "") + (isMe ? L.T(" (you)") : "");
                     color = Theme.GoldLight;
                     weight = FontWeights.Bold;
                 }
-                else if (slot.IsHuman) { text = "Open"; color = Theme.TextSoft; }
+                else if (slot.IsHuman) { text = L.T("Open"); color = Theme.TextSoft; }
                 else text = AiName(slot.Role);
                 player = new Border
                 {
@@ -1467,7 +1561,7 @@ namespace ZeroHourCoopLauncher
             // Team
             UIElement team;
             int[] teams = { 0, 1, 2, 3, 4 };
-            string[] teamNames = { "No team", "Team 1", "Team 2", "Team 3", "Team 4" };
+            string[] teamNames = { L.T("No team"), L.F("Team {0}", 1), L.F("Team {0}", 2), L.F("Team {0}", 3), L.F("Team {0}", 4) };
             if (canEditChoice)
             {
                 var cmb = new ComboBox { Height = 26, Margin = new Thickness(0, 0, 8, 0) };
@@ -1488,7 +1582,7 @@ namespace ZeroHourCoopLauncher
             }
             else
             {
-                team = MakeCellText(closed ? "—" : (slot.Team > 0 ? "Team " + slot.Team : "No team"), closed);
+                team = MakeCellText(closed ? "—" : (slot.Team > 0 ? L.F("Team {0}", slot.Team) : L.T("No team")), closed);
             }
             Grid.SetColumn(team, 3);
             g.Children.Add(team);
@@ -1497,7 +1591,7 @@ namespace ZeroHourCoopLauncher
             UIElement status;
             if (!closed && slot.IsHuman && !slot.IsClaimed && mySlot == null && isIdle)
             {
-                var join = new Button { Content = "Join", Style = Res("GoldButton"), Height = 26, FontSize = 12, Padding = new Thickness(10, 0, 10, 0) };
+                var join = new Button { Content = L.T("Join"), Style = Res("GoldButton"), Height = 26, FontSize = 12, Padding = new Thickness(10, 0, 10, 0) };
                 int idx = index;
                 join.Click += async (s, e) => await ClaimSlotAsync(idx);
                 status = join;
@@ -1505,9 +1599,9 @@ namespace ZeroHourCoopLauncher
             else
             {
                 string text = ""; Brush color = Theme.TextMuted;
-                if (!closed && slot.IsClaimed) { text = slot.Ready ? "READY" : "NOT READY"; color = slot.Ready ? Theme.AccentGreen : Theme.AccentOrange; }
-                else if (!closed && slot.IsHuman) { text = "OPEN"; color = Theme.AccentGreen; }
-                else if (!closed) text = "AI";
+                if (!closed && slot.IsClaimed) { text = slot.Ready ? L.T("READY") : L.T("NOT READY"); color = slot.Ready ? Theme.AccentGreen : Theme.AccentOrange; }
+                else if (!closed && slot.IsHuman) { text = L.T("OPEN"); color = Theme.AccentGreen; }
+                else if (!closed) text = L.T("AI");
                 status = new TextBlock { Text = text, FontSize = 11, FontWeight = FontWeights.Bold, Foreground = color, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             }
             Grid.SetColumn(status, 4);
@@ -1545,33 +1639,33 @@ namespace ZeroHourCoopLauncher
             if (isIdle)
             {
                 var notReady = st.Lobby.Slots.Where(s => s.IsClaimed && !s.Ready).ToList();
-                if (mySlot == null) _txtBottomState.Text = "Pick an open slot and press Join";
-                else if (notReady.Count == 0) _txtBottomState.Text = st.IsAdmin ? "Everyone is ready — start the match" : "Everyone is ready — waiting for the host";
-                else if (notReady.Any(s => s.ClientId == _cfg.ClientId)) _txtBottomState.Text = "Waiting for you to get ready…";
-                else _txtBottomState.Text = "Waiting for " + notReady[0].PlayerName + " to get ready…";
+                if (mySlot == null) _txtBottomState.Text = L.T("Pick an open slot and press Join");
+                else if (notReady.Count == 0) _txtBottomState.Text = st.IsAdmin ? L.T("Everyone is ready — start the match") : L.T("Everyone is ready — waiting for the host");
+                else if (notReady.Any(s => s.ClientId == _cfg.ClientId)) _txtBottomState.Text = L.T("Waiting for you to get ready…");
+                else _txtBottomState.Text = L.F("Waiting for {0} to get ready…", notReady[0].PlayerName);
                 _txtBottomState.Foreground = Theme.TextPrimary;
             }
             else if (st.State == "waiting" || st.State == "starting")
             {
-                _txtBottomState.Text = string.Format("Match starting · {0}/{1} players in the game", st.ConnectedHumans, st.HumanSlots);
+                _txtBottomState.Text = L.F("Match starting · {0}/{1} players in the game", st.ConnectedHumans, st.HumanSlots);
                 _txtBottomState.Foreground = Theme.GoldLight;
             }
             else
             {
-                _txtBottomState.Text = reconnect ? "You dropped out — your slot is kept" : string.Format("Match running · {0}/{1} players connected", st.ConnectedHumans, st.HumanSlots);
+                _txtBottomState.Text = reconnect ? L.T("You dropped out — your slot is kept") : L.F("Match running · {0}/{1} players connected", st.ConnectedHumans, st.HumanSlots);
                 _txtBottomState.Foreground = reconnect ? Theme.AccentOrange : Theme.AccentGreen;
             }
 
             _boxActions.Visibility = Visibility.Visible;
             _btnStartMatch.Visibility = st.IsAdmin && isIdle ? Visibility.Visible : Visibility.Collapsed;
             _btnReady.Visibility = mySlot != null && isIdle ? Visibility.Visible : Visibility.Collapsed;
-            _btnReady.Content = mySlot != null && mySlot.Ready ? "Not ready" : "Ready up";
+            _btnReady.Content = mySlot != null && mySlot.Ready ? L.T("Not ready") : L.T("Ready up");
             _btnRejoin.Visibility = isRunning && mySlot != null && !GameRunning() ? Visibility.Visible : Visibility.Collapsed;
-            _btnRejoin.Content = reconnect ? "Reconnect" : (st.State == "in_match" ? "Rejoin match" : "Join match");
+            _btnRejoin.Content = reconnect ? L.T("Reconnect") : (st.State == "in_match" ? L.T("Rejoin match") : "Join match");
             _btnSpectate.Visibility = isRunning && mySlot == null && st.Lobby.AllowSpectators ? Visibility.Visible : Visibility.Collapsed;
             _btnStopMatch.Visibility = st.IsAdmin && isRunning ? Visibility.Visible : Visibility.Collapsed;
             _btnLeave.Visibility = IsLocalHostActive() ? Visibility.Collapsed : Visibility.Visible;
-            _btnLeave.Content = "Leave lobby";
+            _btnLeave.Content = L.T("Leave lobby");
 
             if (_page == "lobby")
             {
@@ -1720,7 +1814,7 @@ namespace ZeroHourCoopLauncher
             {
                 if (slots.Count <= 2)
                 {
-                    ShowActionError("A game needs at least 2 slots.");
+                    ShowActionError(L.T("A game needs at least 2 slots."));
                     _renderedLobbySig = "";
                     ApplyServerStatus(_lastStatus);
                     return;
@@ -1735,7 +1829,7 @@ namespace ZeroHourCoopLauncher
 
             if (slots.Count(s => s.IsHuman) < 1)
             {
-                ShowActionError("Keep at least one slot for a player.");
+                ShowActionError(L.T("Keep at least one slot for a player."));
                 _renderedLobbySig = "";
                 ApplyServerStatus(_lastStatus);
                 return;
@@ -1776,8 +1870,8 @@ namespace ZeroHourCoopLauncher
             if (open > 0)
             {
                 var ans = MessageBox.Show(
-                    string.Format("{0} open slot(s) have no player.\nThe server will wait for players to fill them.\n\nStart anyway?", open),
-                    "Open slots", MessageBoxButton.YesNo, MessageBoxImage.Question);
+                    L.F("{0} open slot(s) have no player.\nThe server will wait for players to fill them.\n\nStart anyway?", open),
+                    L.T("Open slots"), MessageBoxButton.YesNo, MessageBoxImage.Question);
                 if (ans != MessageBoxResult.Yes) return;
             }
             try
@@ -1787,13 +1881,13 @@ namespace ZeroHourCoopLauncher
                 _renderedLobbySig = "";
                 ApplyServerStatus(st);
             }
-            catch (Exception ex) { ShowActionError("Could not start the match: " + ex.Message); }
+            catch (Exception ex) { ShowActionError(L.F("Could not start the match: {0}", ex.Message)); }
             finally { _btnStartMatch.IsEnabled = true; }
         }
 
         private async Task AdminStopMatchAsync()
         {
-            var ans = MessageBox.Show("Stop the match for everyone?", "Stop match", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            var ans = MessageBox.Show(L.T("Stop the match for everyone?"), L.T("Stop match"), MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (ans != MessageBoxResult.Yes) return;
             try
             {
@@ -1801,7 +1895,7 @@ namespace ZeroHourCoopLauncher
                 _renderedLobbySig = "";
                 await PollActiveServerAsync();
             }
-            catch (Exception ex) { ShowActionError("Could not stop the match: " + ex.Message); }
+            catch (Exception ex) { ShowActionError(L.F("Could not stop the match: {0}", ex.Message)); }
         }
 
         // ==================== LAUNCH GAME CLIENT ====================
@@ -1810,7 +1904,7 @@ namespace ZeroHourCoopLauncher
             var me = MySlot(_lastStatus);
             if (me == null)
             {
-                if (!isAutoLaunch) ShowActionError("Take a slot first.");
+                if (!isAutoLaunch) ShowActionError(L.T("Take a slot first."));
                 return;
             }
             LaunchGameClient(me.Index, false, isAutoLaunch);
@@ -1831,7 +1925,7 @@ namespace ZeroHourCoopLauncher
             }
             if (string.IsNullOrEmpty(_cfg.GameDir) || !File.Exists(Path.Combine(_cfg.GameDir, "INIZH.big")))
             {
-                ShowActionError("Pick your Zero Hour folder first (Options → Zero Hour folder → Browse).");
+                ShowActionError(L.T("Pick your Zero Hour folder first (Options → Zero Hour folder → Browse)."));
                 return;
             }
             if (!spectate && GameRunning()) return;
@@ -1840,7 +1934,7 @@ namespace ZeroHourCoopLauncher
             var matchedMod = ModMatcher.FindLocalMod(serverMod, _localMods);
             if (!string.IsNullOrEmpty(serverMod) && matchedMod == null)
             {
-                ShowActionError("You are missing the mod \"" + serverMod + "\".\nInstall it with GenLauncher, then pick your Zero Hour folder again in Options.");
+                ShowActionError(L.F("You are missing the mod \"{0}\".\nInstall it with GenLauncher, then pick your Zero Hour folder again in Options.", serverMod));
                 return;
             }
 
@@ -1852,7 +1946,7 @@ namespace ZeroHourCoopLauncher
             }
             catch (Exception ex)
             {
-                ShowActionError("Could not prepare the mod: " + ex.Message);
+                ShowActionError(L.F("Could not prepare the mod: {0}", ex.Message));
                 return;
             }
 
@@ -1901,7 +1995,7 @@ namespace ZeroHourCoopLauncher
             }
             catch (Exception ex)
             {
-                ShowActionError("Could not start Zero Hour:\n" + ex.Message);
+                ShowActionError(L.F("Could not start Zero Hour:\n{0}", ex.Message));
             }
         }
 
@@ -1910,7 +2004,7 @@ namespace ZeroHourCoopLauncher
         {
             var dlg = new OpenFileDialog
             {
-                Title = "Select INIZH.big inside your Zero Hour folder",
+                Title = L.T("Select INIZH.big inside your Zero Hour folder"),
                 Filter = "Zero Hour Data (INIZH.big)|INIZH.big|All files (*.*)|*.*",
                 FileName = "INIZH.big"
             };
@@ -1935,7 +2029,7 @@ namespace ZeroHourCoopLauncher
                 Directory.CreateDirectory(dir);
                 Process.Start("explorer.exe", "\"" + dir + "\"");
             }
-            catch (Exception ex) { ShowActionError("Could not open the logs folder: " + ex.Message); }
+            catch (Exception ex) { ShowActionError(L.F("Could not open the logs folder: {0}", ex.Message)); }
         }
 
         private void AppendLog(string line)
@@ -2095,6 +2189,8 @@ namespace ZeroHourCoopLauncher
                 var dupes = discovered.GroupBy(d => d.Name).Where(g => g.Count() > 1).Select(g => g.Key).ToList();
                 if (dupes.Count > 0)
                     throw new InvalidOperationException("Lobby listed more than once: " + string.Join(", ", dupes));
+                if (!Updater.IsNewer("v0.2", "v0.1") || !Updater.IsNewer("v0.10", "v0.9") || Updater.IsNewer("v0.1", "v0.1") || Updater.IsNewer("v0.1", "v0.2"))
+                    throw new InvalidOperationException("Update version compare failed");
                 if (SanitizeNick("  a,b:c;defghijklmnop") != "abcdefghijkl")
                     throw new InvalidOperationException("Nickname rules failed");
                 lobbyCheck = "OK";

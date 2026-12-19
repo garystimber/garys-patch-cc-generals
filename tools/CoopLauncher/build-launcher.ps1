@@ -56,12 +56,16 @@ $refs = @(
   (Join-Path $fwDir "System.Core.dll"),
   (Join-Path $fwDir "System.Xaml.dll"),
   (Join-Path $fwDir "System.Web.Extensions.dll"),
+  (Join-Path $fwDir "System.IO.Compression.dll"),
+  (Join-Path $fwDir "System.IO.Compression.FileSystem.dll"),
   (Join-Path $wpfDir "WindowsBase.dll"),
   (Join-Path $wpfDir "PresentationCore.dll"),
   (Join-Path $wpfDir "PresentationFramework.dll")
 )
 
 $csFiles = @(
+  (Join-Path $srcDir "Loc.cs"),
+  (Join-Path $srcDir "Updater.cs"),
   (Join-Path $srcDir "Models.cs"),
   (Join-Path $srcDir "SystemHelper.cs"),
   (Join-Path $srcDir "VdsClient.cs"),

@@ -30,6 +30,7 @@ namespace ZeroHourCoopLauncher
                     }
                 };
 
+                L.Forced = args != null ? args.SkipWhile(a => !a.Equals("--lang", StringComparison.OrdinalIgnoreCase)).Skip(1).FirstOrDefault() : null;
                 var paths = AppPaths.Discover();
                 var win = new MainWindow(paths);
 
