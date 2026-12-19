@@ -1,0 +1,2111 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace ZeroHourCoopLauncher
+{
+    // Gary's Patch launcher window, GenLauncher layout:
+    // left = tab strip + page (Host a local game / Find a lobby/server / Options / Reconnect),
+    // right = title, action buttons, Options, mod tile, Exit launcher, version box.
+    public sealed class MainWindow : Window
+    {
+        public const string LauncherVersion = "v0.1";
+        private const int MaxSlots = 8;
+        private const int NickMaxLength = 12; // same limit as the original game's LAN lobby
+
+        private readonly AppPaths _paths;
+        private LauncherConfig _cfg;
+        private List<ModInfo> _localMods = new List<ModInfo>();
+        private LocalLobbyServer _localHost;
+        private Process _clientProc;
+
+        private readonly List<string> _logBuffer = new List<string>();
+        private readonly string _logFile;
+
+        // Connection state
+        private bool _isOnlineMode;
+        private string _activeServerAddr = "";
+        private VdsStatusResult _lastStatus;
+        private List<MapEntry> _serverMaps = new List<MapEntry>();
+        private string _loadedMapsKey = "";
+        private bool _pollInFlight;
+        private bool _discoveryInFlight;
+        private bool _suppressUiEvents;
+        private string _renderedLobbySig = "";
+        private int _lastAutoLaunchedMatchId;
+        private int _launchedMatchId;
+        private readonly HashSet<int> _matchesSeenStarting = new HashSet<int>();
+
+        // Server lists
+        private List<DiscoveredServerInfo> _lanServers = new List<DiscoveredServerInfo>();
+        private VdsStatusResult _onlineProbe;
+
+        private readonly DispatcherTimer _pollTimer;
+        private readonly DispatcherTimer _discoveryTimer;
+
+        // Pages
+        private string _page = "lobby";
+        private Button _tabHost;
+        private Button _tabFind;
+        private Button _btnOptions;
+        private Grid _pageLobby;
+        private Grid _pageFind;
+        private Grid _pageOptions;
+        private Grid _pageReconnect;
+        private TextBlock _txtBottomState;
+
+        // Lobby page
+        private StackPanel _pnlLobbyEmpty;
+        private Grid _pnlLobby;
+        private TextBlock _txtLobbyName;
+        private Button _btnRename;
+        private TextBlock _txtLobbySub;
+        private TextBlock _txtPing;
+        private Border _badgeMod;
+        private TextBlock _txtModCompat;
+        private ComboBox _cmbMapAdmin;
+        private TextBlock _txtMapReadonly;
+        private ComboBox _cmbModAdmin;
+        private TextBlock _txtModReadonly;
+        private Button _btnCopyInvite;
+        private CheckBox _chkAllowSpec;
+        private StackPanel _pnlSlotRows;
+
+        // Find page
+        private TextBox _txtPlayerName;
+        private TextBox _txtServerAddr;
+        private StackPanel _pnlServerList;
+
+        // Options page
+        private TextBox _txtNickOpt;
+        private TextBox _txtGameDir;
+        private ComboBox _cmbRes;
+        private CheckBox _chkWindowed;
+        private CheckBox _chkAutoLaunch;
+        private PasswordBox _pwdAdmin;
+        private Button _btnAdminToggle;
+        private Button _btnVc;
+
+        // Right column
+        private Button _btnStartMatch;
+        private Button _btnReady;
+        private Button _btnRejoin;
+        private Button _btnSpectate;
+        private Button _btnStopMatch;
+        private Button _btnLeave;
+        private Border _boxActions;
+        private TextBlock _txtModTileTitle;
+        private TextBlock _txtModTileSub;
+
+        public MainWindow(AppPaths paths)
+        {
+            _paths = paths;
+            _cfg = JsonConfigStore.LoadLauncher(paths.LauncherJsonPath, paths.MatchJsonPath, paths.JoinJsonPath, paths.IsRepoMode);
+            _cfg.GameDir = SystemHelper.FindZeroHourDir(_cfg.GameDir);
+            _localMods = SystemHelper.ScanMods(_cfg.GameDir);
+            _logFile = Path.Combine(Path.Combine(_paths.RootDir ?? AppDomain.CurrentDomain.BaseDirectory, "logs"), "launcher.log");
+
+            Title = "Gary's Patch " + LauncherVersion;
+            Width = 1000;
+            Height = 720;
+            MinWidth = 940;
+            MinHeight = 660;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            Background = Theme.BgWindow;
+            Foreground = Theme.TextPrimary;
+            FontFamily = new FontFamily("Segoe UI");
+
+            Content = BuildRootUi();
+            ApplyInitialValues();
+            ShowPage("lobby");
+            RenderDisconnectedState();
+            RenderServerList();
+
+            _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+            _pollTimer.Tick += async (s, e) => await PollActiveServerAsync();
+
+            _discoveryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+            _discoveryTimer.Tick += async (s, e) =>
+            {
+                // Not in any lobby (e.g. the Zero Hour folder was only just picked): open your own.
+                if (string.IsNullOrEmpty(_activeServerAddr) && !_previewMode) await StartOwnLobbyAsync(true);
+                await RefreshServerListsAsync();
+            };
+
+            Loaded += async (s, e) =>
+            {
+                _pollTimer.Start();
+                _discoveryTimer.Start();
+                await StartOwnLobbyAsync(true);
+                await RefreshServerListsAsync();
+            };
+
+            Closing += (s, e) =>
+            {
+                _pollTimer.Stop();
+                _discoveryTimer.Stop();
+                SaveConfig();
+                if (_localHost != null)
+                {
+                    try { _localHost.Dispose(); } catch { }
+                    _localHost = null;
+                }
+            };
+        }
+
+        // ==================== LAYOUT ====================
+        private UIElement BuildRootUi()
+        {
+            var outer = new Grid { Background = Theme.WindowBackground() };
+            outer.SetValue(TextElement.ForegroundProperty, Theme.TextPrimary);
+            outer.SetValue(TextElement.FontFamilyProperty, new FontFamily("Segoe UI"));
+            var frame = new Border
+            {
+                Margin = new Thickness(16),
+                BorderBrush = Theme.Gold,
+                BorderThickness = new Thickness(2)
+            };
+            var cols = new Grid();
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
+
+            var left = BuildLeftColumn();
+            Grid.SetColumn(left, 0);
+            cols.Children.Add(left);
+
+            var right = BuildRightColumn();
+            Grid.SetColumn(right, 1);
+            cols.Children.Add(right);
+
+            frame.Child = cols;
+            outer.Children.Add(frame);
+            return outer;
+        }
+
+        private UIElement BuildLeftColumn()
+        {
+            var wrap = new Border { BorderBrush = Theme.Gold, BorderThickness = new Thickness(0, 0, 2, 0) };
+            var g = new Grid { Margin = new Thickness(12) };
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+            _tabHost = MakeTab("Host a local game", () => ShowPage("lobby"));
+            _tabFind = MakeTab("Find a lobby/server", () => ShowPage("find"));
+            tabs.Children.Add(_tabHost);
+            tabs.Children.Add(_tabFind);
+            g.Children.Add(tabs);
+
+            var pageHost = new Border
+            {
+                BorderBrush = Theme.Gold,
+                BorderThickness = new Thickness(2),
+                Background = new SolidColorBrush(Color.FromArgb(0x8C, 0, 0, 0)),
+                Padding = new Thickness(10)
+            };
+            var pages = new Grid();
+            _pageLobby = BuildLobbyPage();
+            _pageFind = BuildFindPage();
+            _pageOptions = BuildOptionsPage();
+            _pageReconnect = BuildReconnectPage();
+            pages.Children.Add(_pageLobby);
+            pages.Children.Add(_pageFind);
+            pages.Children.Add(_pageOptions);
+            pages.Children.Add(_pageReconnect);
+            pageHost.Child = pages;
+            Grid.SetRow(pageHost, 1);
+            g.Children.Add(pageHost);
+
+            _txtBottomState = new TextBlock
+            {
+                FontSize = 18,
+                Margin = new Thickness(4, 8, 4, 0),
+                Foreground = Theme.TextPrimary,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            Grid.SetRow(_txtBottomState, 2);
+            g.Children.Add(_txtBottomState);
+
+            wrap.Child = g;
+            return wrap;
+        }
+
+        private Button MakeTab(string text, Action onClick)
+        {
+            var b = new Button
+            {
+                Content = text,
+                Style = Res("GoldButton"),
+                Height = 30,
+                Padding = new Thickness(16, 0, 16, 0),
+                Margin = new Thickness(0, 0, 6, 0),
+                FontSize = 13
+            };
+            b.Click += (s, e) => onClick();
+            return b;
+        }
+
+        private UIElement BuildRightColumn()
+        {
+            var g = new Grid { Margin = new Thickness(12) };
+            for (int i = 0; i < 6; i++) g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var title = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 10) };
+            title.Children.Add(new TextBlock
+            {
+                Text = "GARY’S PATCH",
+                FontFamily = Theme.TitleFont,
+                FontSize = 26,
+                Foreground = Theme.TitleGold,
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            title.Children.Add(new TextBlock
+            {
+                Text = LauncherVersion.ToUpperInvariant() + " · ZERO HOUR CO-OP",
+                FontSize = 12,
+                Foreground = Theme.TextSoft,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 4, 0, 0)
+            });
+            Place(g, title, 0);
+
+            var actions = new StackPanel();
+            _btnStartMatch = MakeSideButton("Start match", true, async () => await AdminStartMatchAsync());
+            _btnRejoin = MakeSideButton("Rejoin match", true, () => { LaunchClaimedGame(false); return Task.CompletedTask; });
+            _btnReady = MakeSideButton("Ready up", false, async () => await ToggleReadyAsync());
+            _btnSpectate = MakeSideButton("Spectate", false, () => { LaunchSpectator(); return Task.CompletedTask; });
+            _btnStopMatch = MakeSideButton("Stop match", false, async () => await AdminStopMatchAsync());
+            _btnLeave = MakeSideButton("Leave lobby", false, async () => await LeaveLobbyAsync());
+            foreach (var b in new[] { _btnStartMatch, _btnRejoin, _btnReady, _btnSpectate, _btnStopMatch, _btnLeave })
+                actions.Children.Add(b);
+            _boxActions = new Border
+            {
+                BorderBrush = Theme.Gold,
+                BorderThickness = new Thickness(2),
+                Background = new SolidColorBrush(Color.FromArgb(0x66, 0, 0, 0)),
+                Padding = new Thickness(8, 8, 8, 0),
+                Margin = new Thickness(0, 0, 0, 10),
+                Child = actions
+            };
+            Place(g, _boxActions, 1);
+
+            _btnOptions = new Button { Content = "Options", Style = Res("GoldButton"), Height = 36, FontSize = 15, Margin = new Thickness(0, 0, 0, 10) };
+            _btnOptions.Click += (s, e) => ShowPage(_page == "options" ? "lobby" : "options");
+            Place(g, _btnOptions, 2);
+
+            var tile = new Border
+            {
+                BorderBrush = Theme.Gold,
+                BorderThickness = new Thickness(2),
+                Background = new SolidColorBrush(Color.FromArgb(0x99, 0, 0, 0)),
+                Height = 96,
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            var tileSp = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            _txtModTileTitle = new TextBlock { FontFamily = Theme.TitleFont, FontSize = 34, Foreground = Theme.TitleGold, HorizontalAlignment = HorizontalAlignment.Center };
+            _txtModTileSub = new TextBlock { FontSize = 12, Foreground = Theme.TextSoft, HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            tileSp.Children.Add(_txtModTileTitle);
+            tileSp.Children.Add(_txtModTileSub);
+            tile.Child = tileSp;
+            Place(g, tile, 3);
+
+            var exit = new Button { Content = "Exit launcher", Style = Res("GoldButton"), Height = 36, FontSize = 15 };
+            exit.Click += (s, e) => Close();
+            Place(g, exit, 4);
+
+            var ver = new Border
+            {
+                BorderBrush = Theme.Gold,
+                BorderThickness = new Thickness(2),
+                Background = new SolidColorBrush(Color.FromArgb(0x99, 0, 0, 0)),
+                Padding = new Thickness(8)
+            };
+            var verSp = new StackPanel();
+            verSp.Children.Add(new TextBlock { Text = "Version: " + LauncherVersion, FontSize = 13, Margin = new Thickness(0, 0, 0, 4) });
+            verSp.Children.Add(new TextBlock { Text = "Latest version: —", FontSize = 13, Margin = new Thickness(0, 0, 0, 6) });
+            verSp.Children.Add(new Button
+            {
+                Content = "Update!",
+                Style = Res("GoldButton"),
+                Height = 30,
+                IsEnabled = false,
+                ToolTip = "Updating from the launcher is not ready yet."
+            });
+            ver.Child = verSp;
+            Place(g, ver, 7);
+
+            SetModTile("");
+            return g;
+        }
+
+        private Button MakeSideButton(string text, bool primary, Func<Task> onClick)
+        {
+            var b = new Button
+            {
+                Content = text,
+                Style = Res(primary ? "GoldPrimary" : "GoldButton"),
+                Height = primary ? 40 : 36,
+                Margin = new Thickness(0, 0, 0, 8),
+                Visibility = Visibility.Collapsed
+            };
+            b.Click += async (s, e) => await onClick();
+            return b;
+        }
+
+        private static void Place(Grid g, UIElement el, int row)
+        {
+            Grid.SetRow(el, row);
+            g.Children.Add(el);
+        }
+
+        // ---------- Page: Host a local game (lobby) ----------
+        private Grid BuildLobbyPage()
+        {
+            var page = new Grid();
+
+            _pnlLobbyEmpty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            _pnlLobbyEmpty.Children.Add(new TextBlock
+            {
+                Text = "OPENING YOUR LOBBY…",
+                FontFamily = Theme.TitleFont,
+                FontSize = 30,
+                Foreground = Theme.TitleGold,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 20)
+            });
+            var hostBtn = new Button { Content = "Try again", Style = Res("GoldPrimary"), Width = 280, Height = 52, FontSize = 18 };
+            hostBtn.Click += async (s, e) => await ToggleLocalHostAsync();
+            _pnlLobbyEmpty.Children.Add(hostBtn);
+            var findBtn = new Button { Content = "Find a lobby/server", Style = Res("GoldButton"), Width = 280, Height = 40, Margin = new Thickness(0, 10, 0, 0) };
+            findBtn.Click += (s, e) => ShowPage("find");
+            _pnlLobbyEmpty.Children.Add(findBtn);
+            page.Children.Add(_pnlLobbyEmpty);
+
+            _pnlLobby = new Grid { Visibility = Visibility.Collapsed };
+            _pnlLobby.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            _pnlLobby.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            _pnlLobby.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            _pnlLobby.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            // Header: lobby name, details, badges
+            var head = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var headLeft = new StackPanel();
+            var nameRow = new StackPanel { Orientation = Orientation.Horizontal };
+            _txtLobbyName = new TextBlock { FontSize = 16, FontWeight = FontWeights.Bold, Foreground = Theme.GoldLight, VerticalAlignment = VerticalAlignment.Center };
+            _btnRename = new Button
+            {
+                Content = "Rename",
+                Style = Res("GoldButton"),
+                Height = 24,
+                FontSize = 12,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 0, 10, 0),
+                Margin = new Thickness(8, 0, 0, 0),
+                Visibility = Visibility.Collapsed
+            };
+            _btnRename.Click += async (s, e) => await RenameLobbyAsync();
+            nameRow.Children.Add(_txtLobbyName);
+            nameRow.Children.Add(_btnRename);
+            headLeft.Children.Add(nameRow);
+            _txtLobbySub = new TextBlock { FontSize = 13, Foreground = Theme.TextSoft, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0) };
+            headLeft.Children.Add(_txtLobbySub);
+            head.Children.Add(headLeft);
+
+            var badges = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
+            _txtPing = new TextBlock { FontSize = 12, Foreground = Theme.AccentGreen };
+            badges.Children.Add(new Border { BorderBrush = Theme.AccentGreen, BorderThickness = new Thickness(1), Padding = new Thickness(8, 3, 8, 3), Margin = new Thickness(0, 0, 8, 0), Child = _txtPing });
+            _txtModCompat = new TextBlock { FontSize = 12 };
+            _badgeMod = new Border { BorderThickness = new Thickness(1), Padding = new Thickness(8, 3, 8, 3), Child = _txtModCompat };
+            badges.Children.Add(_badgeMod);
+            Grid.SetColumn(badges, 1);
+            head.Children.Add(badges);
+            Place(_pnlLobby, head, 0);
+
+            // Settings row: map, mod, invite, spectators
+            var set = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+            set.Children.Add(MakeLabel("Map", 6));
+            var mapBox = new Grid { Width = 190, Height = 30, Margin = new Thickness(0, 0, 12, 0) };
+            _cmbMapAdmin = new ComboBox { Visibility = Visibility.Collapsed };
+            _cmbMapAdmin.SelectionChanged += async (s, e) => { if (!_suppressUiEvents) await AdminUpdateMapAsync(); };
+            _txtMapReadonly = new TextBlock { FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            mapBox.Children.Add(_cmbMapAdmin);
+            mapBox.Children.Add(_txtMapReadonly);
+            set.Children.Add(mapBox);
+
+            set.Children.Add(MakeLabel("Mod", 6));
+            var modBox = new Grid { Width = 190, Height = 30, Margin = new Thickness(0, 0, 12, 0) };
+            _cmbModAdmin = new ComboBox { Visibility = Visibility.Collapsed };
+            _cmbModAdmin.SelectionChanged += async (s, e) => { if (!_suppressUiEvents) await AdminUpdateModAsync(); };
+            _txtModReadonly = new TextBlock { FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            modBox.Children.Add(_cmbModAdmin);
+            modBox.Children.Add(_txtModReadonly);
+            set.Children.Add(modBox);
+
+            _btnCopyInvite = new Button { Content = "Copy invite", Style = Res("GoldButton"), Height = 30, FontSize = 14, Margin = new Thickness(0, 0, 10, 0) };
+            _btnCopyInvite.Click += (s, e) => CopyInvite();
+            set.Children.Add(_btnCopyInvite);
+
+            _chkAllowSpec = new CheckBox { Content = "Allow spectators", VerticalAlignment = VerticalAlignment.Center, Height = 30 };
+            _chkAllowSpec.Checked += async (s, e) => { if (!_suppressUiEvents) await AdminSetAllowSpectatorsAsync(true); };
+            _chkAllowSpec.Unchecked += async (s, e) => { if (!_suppressUiEvents) await AdminSetAllowSpectatorsAsync(false); };
+            set.Children.Add(_chkAllowSpec);
+            Place(_pnlLobby, set, 1);
+
+            var hdr = MakeSlotGrid();
+            hdr.Margin = new Thickness(10, 0, 10, 4);
+            string[] heads = { "#", "PLAYER", "GENERAL", "TEAM", "STATUS" };
+            for (int i = 0; i < heads.Length; i++)
+            {
+                var tb = new TextBlock { Text = heads[i], FontSize = 11, Foreground = Theme.TextMuted, HorizontalAlignment = i == 4 ? HorizontalAlignment.Center : HorizontalAlignment.Left };
+                Grid.SetColumn(tb, i);
+                hdr.Children.Add(tb);
+            }
+            Place(_pnlLobby, hdr, 2);
+
+            _pnlSlotRows = new StackPanel();
+            var scroller = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _pnlSlotRows };
+            Place(_pnlLobby, scroller, 3);
+
+            page.Children.Add(_pnlLobby);
+            return page;
+        }
+
+        private static Grid MakeSlotGrid()
+        {
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
+            return g;
+        }
+
+        private static TextBlock MakeLabel(string text, double right)
+        {
+            return new TextBlock
+            {
+                Text = text,
+                FontSize = 13,
+                Foreground = Theme.TextSoft,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, right, 0)
+            };
+        }
+
+        // ---------- Page: Find a lobby/server ----------
+        private Grid BuildFindPage()
+        {
+            var page = new Grid();
+            page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            var nickRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
+            var lblNick = MakeLabel("Your Nickname:", 8);
+            lblNick.Width = 110;
+            nickRow.Children.Add(lblNick);
+            _txtPlayerName = MakeNickBox();
+            nickRow.Children.Add(_txtPlayerName);
+            Place(page, nickRow, 0);
+
+            var addrRow = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            addrRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(118) });
+            addrRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            addrRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            addrRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            addrRow.Children.Add(MakeLabel("Server address", 8));
+            _txtServerAddr = new TextBox { Height = 32, Margin = new Thickness(0, 0, 8, 0), ToolTip = "IP:port" };
+            _txtServerAddr.KeyDown += async (s, e) => { if (e.Key == Key.Enter) await ConnectTypedAddressAsync(); };
+            Grid.SetColumn(_txtServerAddr, 1);
+            addrRow.Children.Add(_txtServerAddr);
+            var btnConnect = new Button { Content = "Connect", Style = Res("GoldButton"), Height = 32, Margin = new Thickness(0, 0, 8, 0) };
+            btnConnect.Click += async (s, e) => await ConnectTypedAddressAsync();
+            Grid.SetColumn(btnConnect, 2);
+            addrRow.Children.Add(btnConnect);
+            var btnRefresh = new Button { Content = "Refresh", Style = Res("GoldButton"), Height = 32 };
+            btnRefresh.Click += async (s, e) => await RefreshServerListsAsync();
+            Grid.SetColumn(btnRefresh, 3);
+            addrRow.Children.Add(btnRefresh);
+            Place(page, addrRow, 1);
+
+            _pnlServerList = new StackPanel();
+            Place(page, new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _pnlServerList }, 2);
+            return page;
+        }
+
+        private TextBox MakeNickBox()
+        {
+            var tb = new TextBox
+            {
+                Width = 220,
+                Height = 32,
+                MaxLength = NickMaxLength,
+                FontWeight = FontWeights.Bold,
+                Foreground = Theme.GoldLight
+            };
+            tb.PreviewTextInput += (s, e) => { if (e.Text.IndexOfAny(new[] { ',', ':', ';' }) >= 0) e.Handled = true; };
+            DataObject.AddPastingHandler(tb, (s, e) =>
+            {
+                var text = e.DataObject.GetData(typeof(string)) as string;
+                e.CancelCommand();
+                if (text == null) return;
+                tb.SelectedText = SanitizeNick(text);
+            });
+            tb.TextChanged += (s, e) =>
+            {
+                if (_suppressUiEvents) return;
+                _suppressUiEvents = true;
+                var other = ReferenceEquals(tb, _txtPlayerName) ? _txtNickOpt : _txtPlayerName;
+                if (other != null && other.Text != tb.Text) other.Text = tb.Text;
+                _suppressUiEvents = false;
+            };
+            tb.LostFocus += async (s, e) => { tb.Text = SanitizeNick(tb.Text); await SyncPlayerNameAsync(); };
+            tb.KeyDown += async (s, e) => { if (e.Key == Key.Enter) { tb.Text = SanitizeNick(tb.Text); await SyncPlayerNameAsync(); } };
+            return tb;
+        }
+
+        // Same rules as the original game's LAN lobby: no leading spaces, no , : ; and at most 12 characters.
+        public static string SanitizeNick(string raw)
+        {
+            var sb = new StringBuilder();
+            foreach (char c in raw ?? "")
+            {
+                if (c == ',' || c == ':' || c == ';' || char.IsControl(c)) continue;
+                if (sb.Length == 0 && char.IsWhiteSpace(c)) continue;
+                sb.Append(c);
+            }
+            string s = sb.ToString().TrimEnd();
+            return s.Length > NickMaxLength ? s.Substring(0, NickMaxLength).TrimEnd() : s;
+        }
+
+        // ---------- Page: Options ----------
+        private Grid BuildOptionsPage()
+        {
+            var page = new Grid();
+            var sp = new StackPanel();
+
+            var nickRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+            var lbl = MakeLabel("Your Nickname:", 8);
+            lbl.Width = 130;
+            nickRow.Children.Add(lbl);
+            _txtNickOpt = MakeNickBox();
+            nickRow.Children.Add(_txtNickOpt);
+            sp.Children.Add(nickRow);
+
+            var dirRow = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            dirRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(138) });
+            dirRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            dirRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            dirRow.Children.Add(MakeLabel("Zero Hour folder", 8));
+            _txtGameDir = new TextBox { Height = 32, IsReadOnly = true, Margin = new Thickness(0, 0, 8, 0), FontSize = 13 };
+            Grid.SetColumn(_txtGameDir, 1);
+            dirRow.Children.Add(_txtGameDir);
+            var browse = new Button { Content = "Browse", Style = Res("GoldButton"), Height = 32 };
+            browse.Click += (s, e) => BrowseGameDir();
+            Grid.SetColumn(browse, 2);
+            dirRow.Children.Add(browse);
+            sp.Children.Add(dirRow);
+
+            var resRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+            var resLbl = MakeLabel("Resolution", 8);
+            resLbl.Width = 130;
+            resRow.Children.Add(resLbl);
+            _cmbRes = new ComboBox { Width = 160, Height = 30 };
+            foreach (var r in new[] { "1280x720", "1600x900", "1920x1080", "2560x1440" }) _cmbRes.Items.Add(r);
+            _cmbRes.SelectionChanged += (s, e) => { if (!_suppressUiEvents) SaveConfig(); };
+            resRow.Children.Add(_cmbRes);
+            sp.Children.Add(resRow);
+
+            _chkWindowed = new CheckBox { Content = "Windowed", Margin = new Thickness(0, 0, 0, 8) };
+            _chkAutoLaunch = new CheckBox { Content = "Open the game when the match starts", Margin = new Thickness(0, 0, 0, 14) };
+            foreach (var cb in new[] { _chkWindowed, _chkAutoLaunch })
+            {
+                cb.Checked += (s, e) => { if (!_suppressUiEvents) SaveConfig(); };
+                cb.Unchecked += (s, e) => { if (!_suppressUiEvents) SaveConfig(); };
+                sp.Children.Add(cb);
+            }
+
+            var adminRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 14) };
+            var adminLbl = MakeLabel("Admin token", 8);
+            adminLbl.Width = 130;
+            adminRow.Children.Add(adminLbl);
+            _pwdAdmin = new PasswordBox { Width = 220, Height = 32, Margin = new Thickness(0, 0, 8, 0), ToolTip = "ADMIN_TOKEN of an online server you run" };
+            adminRow.Children.Add(_pwdAdmin);
+            _btnAdminToggle = new Button { Content = "Unlock admin", Style = Res("GoldButton"), Height = 32 };
+            _btnAdminToggle.Click += async (s, e) => await ToggleAdminAsync();
+            adminRow.Children.Add(_btnAdminToggle);
+            sp.Children.Add(adminRow);
+
+            sp.Children.Add(new TextBlock { Text = "Tools", FontSize = 15, FontWeight = FontWeights.Bold, Foreground = Theme.GoldLight, Margin = new Thickness(0, 0, 0, 6) });
+            var tools = new StackPanel { Orientation = Orientation.Horizontal };
+            _btnVc = new Button { Content = "Install VC++ x86", Style = Res("GoldButton"), Height = 32, Margin = new Thickness(0, 0, 8, 0) };
+            _btnVc.Click += (s, e) => { try { Process.Start("https://aka.ms/vs/17/release/vc_redist.x86.exe"); } catch { } };
+            tools.Children.Add(_btnVc);
+            var logs = new Button { Content = "Open logs folder", Style = Res("GoldButton"), Height = 32 };
+            logs.Click += (s, e) => OpenLogsFolder();
+            tools.Children.Add(logs);
+            sp.Children.Add(tools);
+
+            page.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = sp });
+            return page;
+        }
+
+        // ---------- Page: Reconnect ----------
+        private Grid BuildReconnectPage()
+        {
+            var page = new Grid();
+            var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(new TextBlock
+            {
+                Text = "CONNECTION LOST",
+                FontFamily = Theme.TitleFont,
+                FontSize = 44,
+                Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FFB060")),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 28)
+            });
+            var btn = new Button { Content = "Reconnect", Style = Res("GoldPrimary"), Width = 280, Height = 56, FontSize = 20 };
+            btn.Click += (s, e) => LaunchClaimedGame(false);
+            sp.Children.Add(btn);
+            page.Children.Add(sp);
+            return page;
+        }
+
+        private static Style Res(string key) { return (Style)Application.Current.Resources[key]; }
+
+        // ==================== PAGES ====================
+        private void ShowPage(string page)
+        {
+            _page = page;
+            bool reconnect = page == "lobby" && IsReconnectState();
+            _pageLobby.Visibility = page == "lobby" && !reconnect ? Visibility.Visible : Visibility.Collapsed;
+            _pageReconnect.Visibility = reconnect ? Visibility.Visible : Visibility.Collapsed;
+            _pageFind.Visibility = page == "find" ? Visibility.Visible : Visibility.Collapsed;
+            _pageOptions.Visibility = page == "options" ? Visibility.Visible : Visibility.Collapsed;
+            _tabHost.Style = Res(page == "lobby" ? "GoldTabActive" : "GoldButton");
+            _tabFind.Style = Res(page == "find" ? "GoldTabActive" : "GoldButton");
+            _btnOptions.Style = Res(page == "options" ? "GoldTabActive" : "GoldButton");
+            if (page == "find") RenderServerList();
+        }
+
+        private bool GameRunning()
+        {
+            if (_clientProc == null) return false;
+            try { return !_clientProc.HasExited; } catch { return false; }
+        }
+
+        private LobbySlotInfo MySlot(VdsStatusResult st)
+        {
+            if (st == null || st.Lobby == null) return null;
+            return st.Lobby.Slots.FirstOrDefault(s => s.IsHuman && s.ClientId == _cfg.ClientId);
+        }
+
+        // Dropped mid-match: we hold a slot, the match runs, our game is not open, and we either played this
+        // match already or opened the launcher after it started.
+        private bool IsReconnectState()
+        {
+            var st = _lastStatus;
+            if (st == null || !st.Online || st.Lobby == null || st.State != "in_match") return false;
+            if (MySlot(st) == null || GameRunning()) return false;
+            return _launchedMatchId == st.MatchId || !_matchesSeenStarting.Contains(st.MatchId);
+        }
+
+        // ==================== INIT ====================
+        private void ApplyInitialValues()
+        {
+            _suppressUiEvents = true;
+            string nick = SanitizeNick(_cfg.PlayerName);
+            _txtPlayerName.Text = nick;
+            _txtNickOpt.Text = nick;
+            _txtServerAddr.Text = !string.IsNullOrWhiteSpace(_cfg.OnlineServer) ? _cfg.OnlineServer : (_cfg.LocalServer ?? "");
+            string resStr = string.Format("{0}x{1}", _cfg.Width, _cfg.Height);
+            if (!_cmbRes.Items.Contains(resStr)) _cmbRes.Items.Add(resStr);
+            _cmbRes.SelectedItem = resStr;
+            _chkWindowed.IsChecked = _cfg.Windowed;
+            _chkAutoLaunch.IsChecked = _cfg.AutoLaunch;
+            _pwdAdmin.Password = _cfg.AdminToken ?? "";
+            UpdateGameDirBox();
+            bool vc = SystemHelper.IsVcRedistX86Installed();
+            _btnVc.Content = vc ? "VC++ x86 installed" : "Install VC++ x86";
+            _suppressUiEvents = false;
+        }
+
+        private void UpdateGameDirBox()
+        {
+            bool ok = !string.IsNullOrEmpty(_cfg.GameDir) && File.Exists(Path.Combine(_cfg.GameDir, "INIZH.big"));
+            _txtGameDir.Text = ok ? _cfg.GameDir : "Not found — click Browse";
+            _txtGameDir.Foreground = ok ? Theme.TextPrimary : Theme.AccentOrange;
+        }
+
+        private bool RequireNick()
+        {
+            if (!string.IsNullOrEmpty(GetCleanPlayerName())) return true;
+            ShowActionError("Enter your nickname first.");
+            ShowPage("find");
+            _txtPlayerName.Focus();
+            return false;
+        }
+
+        private string CurrentAdminToken()
+        {
+            if (_localHost != null && _localHost.IsRunning &&
+                string.Equals(_activeServerAddr, "127.0.0.1:" + _localHost.HttpPort, StringComparison.OrdinalIgnoreCase))
+                return _localHost.AdminToken;
+            if (_isOnlineMode) return (_cfg.AdminToken ?? "").Trim();
+            return "";
+        }
+
+        private bool IsLocalHostActive()
+        {
+            return _localHost != null && _localHost.IsRunning &&
+                   string.Equals(_activeServerAddr, "127.0.0.1:" + _localHost.HttpPort, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // ==================== HOSTING ====================
+        // Your own lobby is the first tab: it opens by itself when the launcher starts and comes back
+        // when you leave someone else's game. quiet = no pop-ups (used on start-up).
+        private async Task ToggleLocalHostAsync() { await StartOwnLobbyAsync(false); }
+
+        private void StopOwnLobby()
+        {
+            if (_localHost == null) return;
+            try { _localHost.Dispose(); } catch { }
+            _localHost = null;
+            AppendLog("[Launcher] Closed local lobby.");
+        }
+
+        private async Task StartOwnLobbyAsync(bool quiet)
+        {
+            if (_localHost != null && _localHost.IsRunning)
+            {
+                _activeServerAddr = "127.0.0.1:" + _localHost.HttpPort;
+                _isOnlineMode = false;
+                _renderedLobbySig = "";
+                ShowPage("lobby");
+                await PollActiveServerAsync();
+                return;
+            }
+
+            if (string.IsNullOrEmpty(GetCleanPlayerName()))
+            {
+                if (!quiet) RequireNick();
+                return;
+            }
+            if (string.IsNullOrEmpty(_cfg.GameDir) || !File.Exists(Path.Combine(_cfg.GameDir, "INIZH.big")))
+            {
+                if (!quiet) { ShowActionError("Pick your Zero Hour folder first (Options → Zero Hour folder → Browse)."); ShowPage("options"); }
+                return;
+            }
+            if (!File.Exists(_paths.GeneralsExe))
+            {
+                if (!quiet) ShowActionError("generalszh.exe was not found at:\n" + _paths.GeneralsExe);
+                return;
+            }
+
+            try
+            {
+                var host = new LocalLobbyServer(GetCleanPlayerName() + "'s game", _paths.GeneralsExe, _cfg.GameDir, _localMods, _cfg.LocalHostPort, AppendLog);
+                host.Start();
+                _localHost = host;
+                _isOnlineMode = false;
+                _activeServerAddr = "127.0.0.1:" + host.HttpPort;
+                _renderedLobbySig = "";
+                _loadedMapsKey = "";
+                // The host sits in slot 1 straight away and is the admin.
+                await VdsClient.ClaimSlotAsync(_activeServerAddr, _cfg.ClientId, GetCleanPlayerName(), 0, host.AdminToken);
+                ShowPage("lobby");
+                await PollActiveServerAsync();
+                await RefreshServerListsAsync();
+            }
+            catch (Exception ex)
+            {
+                ShowActionError("Could not start the game:\n" + ex.Message);
+            }
+        }
+
+        private async Task RenameLobbyAsync()
+        {
+            if (!IsLocalHostActive() || _lastStatus == null) return;
+            var dlg = new Window
+            {
+                Title = "Rename",
+                Width = 380,
+                Height = 150,
+                Owner = this,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                ResizeMode = ResizeMode.NoResize,
+                Background = Theme.WindowBackground(),
+                Foreground = Theme.TextPrimary
+            };
+            var sp = new StackPanel { Margin = new Thickness(14) };
+            var tb = new TextBox { Text = _lastStatus.ServerName, MaxLength = 32, Margin = new Thickness(0, 0, 0, 12) };
+            sp.Children.Add(tb);
+            var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            var ok = new Button { Content = "Save", Style = Res("GoldPrimary"), Height = 32, IsDefault = true, Margin = new Thickness(0, 0, 8, 0) };
+            var cancel = new Button { Content = "Cancel", Style = Res("GoldButton"), Height = 32, IsCancel = true };
+            ok.Click += (s, e) => { dlg.DialogResult = true; };
+            row.Children.Add(ok);
+            row.Children.Add(cancel);
+            sp.Children.Add(row);
+            dlg.Content = sp;
+            tb.SelectAll();
+            tb.Focus();
+            if (dlg.ShowDialog() != true) return;
+            string name = (tb.Text ?? "").Trim();
+            if (name.Length == 0) return;
+            try
+            {
+                var st = await VdsClient.UpdateLobbyConfigAsync(_activeServerAddr, CurrentAdminToken(), null, null, null, null, null, name);
+                _renderedLobbySig = "";
+                ApplyServerStatus(st);
+            }
+            catch (Exception ex) { ShowActionError(ex.Message); }
+        }
+
+        private void CopyInvite()
+        {
+            string invite = _activeServerAddr;
+            if (IsLocalHostActive())
+            {
+                var addrs = SystemHelper.GetLocalAddresses();
+                string ip = addrs.Count > 0 ? addrs[0].Ip : "127.0.0.1";
+                invite = ip + ":" + _localHost.HttpPort;
+            }
+            if (string.IsNullOrEmpty(invite)) return;
+            try
+            {
+                Clipboard.SetText(invite);
+                _btnCopyInvite.Content = "Copied!";
+                var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+                t.Tick += (s, e) => { _btnCopyInvite.Content = "Copy invite"; t.Stop(); };
+                t.Start();
+            }
+            catch { }
+        }
+
+        // ==================== FINDING SERVERS ====================
+        private static bool IsLocalNetworkHost(string address)
+        {
+            string host = VdsClient.ExtractHost(address ?? "");
+            System.Net.IPAddress ip;
+            if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!System.Net.IPAddress.TryParse(host, out ip)) return false;
+            var b = ip.GetAddressBytes();
+            if (b.Length != 4) return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || System.Net.IPAddress.IsLoopback(ip);
+            return b[0] == 10 || b[0] == 127 || b[0] == 25 ||               // private, loopback, Hamachi
+                   (b[0] == 192 && b[1] == 168) ||
+                   (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+                   (b[0] == 100 && b[1] >= 64 && b[1] <= 127) ||             // CGNAT VPNs
+                   (b[0] == 169 && b[1] == 254);
+        }
+
+        private async Task RefreshServerListsAsync()
+        {
+            if (_discoveryInFlight) return;
+            _discoveryInFlight = true;
+            try
+            {
+                string extra = IsLocalNetworkHost(_cfg.LocalServer) ? (_cfg.LocalServer ?? "") : "";
+                _lanServers = await LanDiscovery.DiscoverAsync(_localHost, extra, 550);
+                string online = (_cfg.OnlineServer ?? "").Trim();
+                _onlineProbe = string.IsNullOrEmpty(online) ? null : await VdsClient.FetchStatusAsync(online, _cfg.ClientId, "", 1800);
+            }
+            catch { }
+            finally { _discoveryInFlight = false; }
+            RenderServerList();
+        }
+
+        private void RenderServerList()
+        {
+            if (_pnlServerList == null) return;
+            _pnlServerList.Children.Clear();
+
+            _pnlServerList.Children.Add(MakeGroupTitle("Online servers"));
+            string online = (_cfg.OnlineServer ?? "").Trim();
+            if (string.IsNullOrEmpty(online))
+            {
+                _pnlServerList.Children.Add(MakeEmptyRow("None yet. Type a server address above and press Connect."));
+            }
+            else
+            {
+                var p = _onlineProbe;
+                if (p != null && p.Online && p.Lobby != null)
+                {
+                    int humans = p.Lobby.Slots.Count(x => x.IsHuman), claimed = p.Lobby.Slots.Count(x => x.IsClaimed);
+                    _pnlServerList.Children.Add(MakeServerRow(p.ServerName, Describe(p.Lobby.Map, p.Lobby.Mod, p.State, p.Protocol),
+                        claimed + "/" + humans, p.PingMs, online, p.State, p.Lobby.AllowSpectators));
+                }
+                else
+                {
+                    _pnlServerList.Children.Add(MakeServerRow(online, "Not answering", "—", -1, online, "offline", false));
+                }
+            }
+
+            _pnlServerList.Children.Add(MakeGroupTitle("Local network"));
+            var lan = _lanServers.Where(x => !x.IsSelfHosted).ToList();
+            if (lan.Count == 0)
+                _pnlServerList.Children.Add(MakeEmptyRow("No games found on your network."));
+            foreach (var s in lan)
+                _pnlServerList.Children.Add(MakeServerRow(s.Name, Describe(s.Map, s.Mod, s.State, 0),
+                    s.HumansClaimed + "/" + s.HumanSlots, s.PingMs, s.Address, s.State, true));
+        }
+
+        private static string Describe(string map, string mod, string state, int protocol)
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(map)) parts.Add(map);
+            parts.Add(string.IsNullOrEmpty(mod) ? "Vanilla" : mod);
+            if (state == "in_match" || state == "waiting" || state == "starting") parts.Add("in match");
+            if (protocol > 0) parts.Add("v" + protocol);
+            return string.Join(" · ", parts);
+        }
+
+        private static TextBlock MakeGroupTitle(string text)
+        {
+            return new TextBlock { Text = text.ToUpperInvariant(), FontSize = 12, Foreground = Theme.TextMuted, Margin = new Thickness(0, 6, 0, 6) };
+        }
+
+        private static Border MakeEmptyRow(string text)
+        {
+            return new Border
+            {
+                BorderBrush = Theme.BorderSub,
+                BorderThickness = new Thickness(2),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 8),
+                Child = new TextBlock { Text = text, FontSize = 13, Foreground = Theme.TextMuted }
+            };
+        }
+
+        private Border MakeServerRow(string name, string sub, string players, int ping, string address, string state, bool allowSpec)
+        {
+            var row = new Border
+            {
+                BorderBrush = Theme.Gold,
+                BorderThickness = new Thickness(2),
+                Background = Theme.BgCardAlt,
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(70) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(70) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100) });
+
+            var info = new StackPanel();
+            info.Children.Add(new TextBlock { Text = name, FontSize = 15, FontWeight = FontWeights.Bold, Foreground = Theme.GoldLight, TextTrimming = TextTrimming.CharacterEllipsis });
+            info.Children.Add(new TextBlock { Text = sub, FontSize = 13, Foreground = Theme.TextSoft, TextTrimming = TextTrimming.CharacterEllipsis });
+            g.Children.Add(info);
+
+            var pl = new TextBlock { Text = players, FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(pl, 1);
+            g.Children.Add(pl);
+            var pg = new TextBlock
+            {
+                Text = ping >= 0 ? ping + " ms" : "—",
+                FontSize = 13,
+                Foreground = ping < 0 ? Theme.TextMuted : ping <= 120 ? Theme.AccentGreen : Theme.AccentOrange,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(pg, 2);
+            g.Children.Add(pg);
+
+            bool connected = string.Equals(address, _activeServerAddr, StringComparison.OrdinalIgnoreCase) && _lastStatus != null && _lastStatus.Online;
+            bool running = state == "in_match" || state == "waiting" || state == "starting";
+            string label = connected ? "Open" : state == "offline" ? "Retry" : running ? (allowSpec ? "Watch" : "In match") : "Join";
+            var btn = new Button { Content = label, Style = Res("GoldButton"), Height = 30, FontSize = 13, IsEnabled = label != "In match" };
+            string addr = address;
+            btn.Click += async (s, e) =>
+            {
+                if (connected) { ShowPage("lobby"); return; }
+                await ConnectToServerAsync(addr);
+            };
+            Grid.SetColumn(btn, 3);
+            g.Children.Add(btn);
+
+            row.Child = g;
+            return row;
+        }
+
+        private async Task ConnectTypedAddressAsync()
+        {
+            string addr = (_txtServerAddr.Text ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(addr)) return;
+            if (!addr.Contains(":")) addr += ":8088";
+            _txtServerAddr.Text = addr;
+            await ConnectToServerAsync(addr);
+        }
+
+        private async Task ConnectToServerAsync(string address)
+        {
+            if (!RequireNick()) return;
+            address = (address ?? "").Trim();
+            if (address.Length == 0) return;
+            _isOnlineMode = !IsLocalNetworkHost(address);
+            if (_isOnlineMode) _cfg.OnlineServer = address; else _cfg.LocalServer = address;
+            SaveConfig();
+            _activeServerAddr = address;
+            _renderedLobbySig = "";
+            _loadedMapsKey = "";
+            _serverMaps = new List<MapEntry>();
+            _lastStatus = null;
+            await PollActiveServerAsync();
+            if (_lastStatus != null && _lastStatus.Online && _lastStatus.Lobby != null)
+            {
+                // Joined someone else's game: your own lobby closes so it does not show up empty to others.
+                if (_localHost != null && !string.Equals(address, "127.0.0.1:" + _localHost.HttpPort, StringComparison.OrdinalIgnoreCase))
+                    StopOwnLobby();
+                ShowPage("lobby");
+            }
+            else
+            {
+                string err = _lastStatus != null && !string.IsNullOrEmpty(_lastStatus.Error) ? _lastStatus.Error : "no answer";
+                ShowActionError("Could not reach " + address + " (" + err + ").");
+                _activeServerAddr = "";
+                _lastStatus = null;
+                await StartOwnLobbyAsync(true);
+            }
+            await RefreshServerListsAsync();
+        }
+
+        private void Disconnect()
+        {
+            _activeServerAddr = "";
+            _lastStatus = null;
+            _renderedLobbySig = "";
+            _serverMaps = new List<MapEntry>();
+            RenderDisconnectedState();
+            ShowPage(_page == "options" ? "options" : "lobby");
+        }
+
+        private async Task LeaveLobbyAsync()
+        {
+            if (IsLocalHostActive()) return; // your own lobby: nothing to leave
+            try
+            {
+                if (MySlot(_lastStatus) != null && _lastStatus.State == "idle")
+                    await VdsClient.LeaveSlotAsync(_activeServerAddr, _cfg.ClientId, CurrentAdminToken());
+            }
+            catch { }
+            Disconnect();
+            await StartOwnLobbyAsync(true);
+        }
+
+        // ==================== ADMIN TOKEN (online servers) ====================
+        private async Task ToggleAdminAsync()
+        {
+            if (_lastStatus != null && _lastStatus.IsAdmin && _isOnlineMode)
+            {
+                _cfg.AdminToken = "";
+                _pwdAdmin.Password = "";
+                SaveConfig();
+                _renderedLobbySig = "";
+                await PollActiveServerAsync();
+                return;
+            }
+            _cfg.AdminToken = (_pwdAdmin.Password ?? "").Trim();
+            SaveConfig();
+            _renderedLobbySig = "";
+            await PollActiveServerAsync();
+            if (_isOnlineMode && _lastStatus != null && _lastStatus.Online && !_lastStatus.IsAdmin && !string.IsNullOrEmpty(_cfg.AdminToken))
+                ShowActionError("The server did not accept that admin token.");
+            UpdateAdminButton();
+        }
+
+        private void UpdateAdminButton()
+        {
+            bool admin = _isOnlineMode && _lastStatus != null && _lastStatus.IsAdmin;
+            _btnAdminToggle.Content = admin ? "Lock admin" : "Unlock admin";
+        }
+
+        // ==================== POLLING & RENDERING ====================
+        private async Task PollActiveServerAsync()
+        {
+            if (_pollInFlight || string.IsNullOrWhiteSpace(_activeServerAddr)) return;
+            _pollInFlight = true;
+            try
+            {
+                string addr = _activeServerAddr;
+                var st = await VdsClient.FetchStatusAsync(addr, _cfg.ClientId, CurrentAdminToken(), 2200);
+                if (!string.Equals(addr, _activeServerAddr, StringComparison.OrdinalIgnoreCase)) return;
+                ApplyServerStatus(st);
+            }
+            finally { _pollInFlight = false; }
+        }
+
+        private void ApplyServerStatus(VdsStatusResult st)
+        {
+            if (string.IsNullOrEmpty(_activeServerAddr)) return;
+            _lastStatus = st;
+            UpdateAdminButton();
+
+            if (st == null || !st.Online || st.Lobby == null)
+            {
+                RenderDisconnectedState();
+                _txtBottomState.Text = "Lost the server — trying again…";
+                _txtBottomState.Foreground = Theme.AccentOrange;
+                return;
+            }
+
+            if (st.State == "waiting" || st.State == "starting") _matchesSeenStarting.Add(st.MatchId);
+
+            string mapsKey = _activeServerAddr + "|" + (st.Lobby.Mod ?? "");
+            if (st.IsAdmin && _loadedMapsKey != mapsKey)
+            {
+                _loadedMapsKey = mapsKey;
+                LoadMapsForActiveServerAsync(st.Lobby.Mod ?? "");
+            }
+
+            var mySlot = MySlot(st);
+            if (_chkAutoLaunch.IsChecked == true && mySlot != null && st.MatchId > 0 &&
+                st.MatchId != _lastAutoLaunchedMatchId && (st.State == "waiting" || st.State == "in_match") &&
+                _matchesSeenStarting.Contains(st.MatchId))
+            {
+                _lastAutoLaunchedMatchId = st.MatchId;
+                LaunchClaimedGame(true);
+            }
+
+            if (AnyComboDropdownOpen())
+            {
+                UpdateActions(st, mySlot);
+                return;
+            }
+
+            string sig = string.Format("{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}",
+                _activeServerAddr, st.Lobby.Revision, st.State, st.IsAdmin, st.ConnectedHumans, _serverMaps.Count,
+                st.ServerName, GameRunning(), _localMods.Count);
+            if (sig != _renderedLobbySig)
+            {
+                _renderedLobbySig = sig;
+                RenderConnectedLobby(st, mySlot);
+            }
+            else
+            {
+                UpdateActions(st, mySlot);
+            }
+        }
+
+        private async void LoadMapsForActiveServerAsync(string modName)
+        {
+            try
+            {
+                var maps = await VdsClient.FetchMapsAsync(_activeServerAddr, modName);
+                if (maps != null && maps.Count > 0)
+                {
+                    _serverMaps = maps;
+                    _renderedLobbySig = "";
+                    if (_lastStatus != null && _lastStatus.Online && _lastStatus.Lobby != null && !AnyComboDropdownOpen())
+                        RenderConnectedLobby(_lastStatus, MySlot(_lastStatus));
+                }
+            }
+            catch { }
+        }
+
+        private void RenderDisconnectedState()
+        {
+            _pnlLobbyEmpty.Visibility = Visibility.Visible;
+            _pnlLobby.Visibility = Visibility.Collapsed;
+            foreach (var b in new[] { _btnStartMatch, _btnReady, _btnRejoin, _btnSpectate, _btnStopMatch, _btnLeave })
+                b.Visibility = Visibility.Collapsed;
+            _boxActions.Visibility = Visibility.Collapsed;
+            _txtBottomState.Text = "";
+            SetModTile("");
+            if (_page == "lobby") ShowPage("lobby");
+        }
+
+        private void SetModTile(string mod)
+        {
+            bool contra = !string.IsNullOrEmpty(mod) && mod.IndexOf("contra", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (contra)
+            {
+                _txtModTileTitle.Text = "CONTRA";
+                string rest = mod.Trim();
+                int i = rest.IndexOf("contra", StringComparison.OrdinalIgnoreCase);
+                rest = (rest.Substring(0, i) + rest.Substring(i + 6)).Trim(' ', '-', '_', '·');
+                _txtModTileSub.Text = rest.Length > 0 ? rest : "Contra";
+            }
+            else if (!string.IsNullOrEmpty(mod))
+            {
+                _txtModTileTitle.Text = "MOD";
+                _txtModTileSub.Text = mod;
+            }
+            else
+            {
+                _txtModTileTitle.Text = "VANILLA";
+                _txtModTileSub.Text = "Zero Hour";
+            }
+        }
+
+        private int CurrentMapMaxPlayers(VdsStatusResult st)
+        {
+            var pool = _serverMaps.Count > 0 ? _serverMaps : null;
+            if (pool != null)
+            {
+                var mp = pool.FirstOrDefault(m => string.Equals(m.CanonicalPath, st.Lobby.Map, StringComparison.OrdinalIgnoreCase) ||
+                                                  string.Equals(m.Name, st.Lobby.Map, StringComparison.OrdinalIgnoreCase));
+                if (mp != null && mp.MaxPlayers >= 2) return Math.Min(MaxSlots, mp.MaxPlayers);
+            }
+            return MaxSlots;
+        }
+
+        private void RenderConnectedLobby(VdsStatusResult st, LobbySlotInfo mySlot)
+        {
+            _pnlLobbyEmpty.Visibility = Visibility.Collapsed;
+            _pnlLobby.Visibility = Visibility.Visible;
+
+            bool isIdle = st.State == "idle";
+            bool canAdminEdit = st.IsAdmin && isIdle;
+            bool isContra = !string.IsNullOrEmpty(st.Lobby.Mod) && st.Lobby.Mod.IndexOf("contra", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool localHost = IsLocalHostActive();
+
+            // Header
+            _txtLobbyName.Text = string.IsNullOrEmpty(st.ServerName) ? "Lobby" : st.ServerName;
+            _btnRename.Visibility = localHost && canAdminEdit ? Visibility.Visible : Visibility.Collapsed;
+            string where = localHost ? "Hosted on this PC" : (_isOnlineMode ? "Online server" : "Local network");
+            _txtLobbySub.Text = string.Format("{0} · Map: {1} · Mod: {2} · Seed {3}", where, st.Lobby.Map,
+                string.IsNullOrEmpty(st.Lobby.Mod) ? "Vanilla" : st.Lobby.Mod, st.Lobby.Seed);
+            _txtPing.Text = "ONLINE · " + st.PingMs + " MS";
+            SetModTile(st.Lobby.Mod);
+
+            var localMatch = ModMatcher.FindLocalMod(st.Lobby.Mod, _localMods);
+            _txtModCompat.Text = localMatch != null ? "MOD READY" : "MOD MISSING";
+            _txtModCompat.Foreground = localMatch != null ? Theme.AccentGreen : Theme.AccentRed;
+            _badgeMod.BorderBrush = _txtModCompat.Foreground;
+            _badgeMod.ToolTip = localMatch != null ? null : "Install \"" + st.Lobby.Mod + "\" with GenLauncher to play in this game.";
+
+            // Settings row
+            _suppressUiEvents = true;
+            _cmbModAdmin.Visibility = canAdminEdit ? Visibility.Visible : Visibility.Collapsed;
+            _txtModReadonly.Visibility = canAdminEdit ? Visibility.Collapsed : Visibility.Visible;
+            _cmbMapAdmin.Visibility = canAdminEdit ? Visibility.Visible : Visibility.Collapsed;
+            _txtMapReadonly.Visibility = canAdminEdit ? Visibility.Collapsed : Visibility.Visible;
+            _txtModReadonly.Text = string.IsNullOrEmpty(st.Lobby.Mod) ? "Vanilla" : st.Lobby.Mod;
+            _txtMapReadonly.Text = st.Lobby.Map;
+            if (canAdminEdit)
+            {
+                _cmbModAdmin.Items.Clear();
+                _cmbModAdmin.Items.Add("Vanilla");
+                foreach (var m in st.AvailableMods)
+                    if (!_cmbModAdmin.Items.Contains(m)) _cmbModAdmin.Items.Add(m);
+                if (!string.IsNullOrEmpty(st.Lobby.Mod) && !_cmbModAdmin.Items.Contains(st.Lobby.Mod)) _cmbModAdmin.Items.Add(st.Lobby.Mod);
+                _cmbModAdmin.SelectedItem = string.IsNullOrEmpty(st.Lobby.Mod) ? "Vanilla" : st.Lobby.Mod;
+
+                _cmbMapAdmin.Items.Clear();
+                var mapPool = _serverMaps.Count > 0 ? _serverMaps : BigMapScanner.ScanMaps(_cfg.GameDir, ModMatcher.FindLocalMod(st.Lobby.Mod, _localMods));
+                MapEntry selectedMap = null;
+                foreach (var mp in mapPool)
+                {
+                    _cmbMapAdmin.Items.Add(mp);
+                    if (selectedMap == null && (string.Equals(mp.CanonicalPath, st.Lobby.Map, StringComparison.OrdinalIgnoreCase) ||
+                                                string.Equals(mp.Name, st.Lobby.Map, StringComparison.OrdinalIgnoreCase)))
+                        selectedMap = mp;
+                }
+                if (selectedMap == null && !string.IsNullOrWhiteSpace(st.Lobby.Map))
+                {
+                    selectedMap = new MapEntry { Name = st.Lobby.Map, CanonicalPath = st.Lobby.Map, MaxPlayers = 8, Source = "Server" };
+                    _cmbMapAdmin.Items.Insert(0, selectedMap);
+                }
+                _cmbMapAdmin.SelectedItem = selectedMap;
+            }
+            _chkAllowSpec.IsChecked = st.Lobby.AllowSpectators;
+            _chkAllowSpec.IsEnabled = canAdminEdit;
+            _suppressUiEvents = false;
+
+            // Slots: always 8 rows like the original game
+            int mapMax = CurrentMapMaxPlayers(st);
+            _pnlSlotRows.Children.Clear();
+            for (int i = 0; i < MaxSlots; i++)
+            {
+                var slot = i < st.Lobby.Slots.Count ? st.Lobby.Slots[i] : null;
+                _pnlSlotRows.Children.Add(BuildSlotRow(i, slot, st, mySlot, isContra, canAdminEdit, isIdle, i < mapMax));
+            }
+
+            UpdateActions(st, mySlot);
+            if (_page == "lobby") ShowPage("lobby");
+        }
+
+        private static readonly string[] SeatRoles = { "human", "closed", "ai_easy", "ai_medium", "ai_hard" };
+        private static readonly string[] SeatNames = { "Open", "Closed", "Easy Army", "Medium Army", "Hard Army" };
+
+        private static string AiName(string role)
+        {
+            return role == "ai_easy" ? "Easy Army" : role == "ai_medium" ? "Medium Army" : "Hard Army";
+        }
+
+        private Border BuildSlotRow(int index, LobbySlotInfo slot, VdsStatusResult st, LobbySlotInfo mySlot, bool isContra, bool canAdminEdit, bool isIdle, bool withinMap)
+        {
+            bool closed = slot == null;
+            bool isMe = !closed && slot.IsHuman && slot.ClientId == _cfg.ClientId;
+            bool canEditChoice = !closed && (canAdminEdit || (isMe && isIdle));
+
+            var row = new Border
+            {
+                BorderBrush = closed ? Theme.BorderSub : (isMe ? Theme.GoldLight : Theme.Gold),
+                BorderThickness = new Thickness(isMe ? 2 : 1),
+                Background = Theme.BgCardAlt,
+                Padding = new Thickness(10, 4, 10, 4),
+                Margin = new Thickness(0, 0, 0, 5)
+            };
+            var g = MakeSlotGrid();
+
+            var num = new TextBlock
+            {
+                Text = (index + 1).ToString(),
+                FontFamily = Theme.TitleFont,
+                FontSize = 18,
+                Foreground = Theme.Gold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            g.Children.Add(num);
+
+            // Player
+            UIElement player;
+            bool seatMenu = canAdminEdit && !isMe && (closed ? withinMap : true);
+            if (seatMenu)
+            {
+                var cmb = new ComboBox { Height = 26, Margin = new Thickness(0, 0, 8, 0) };
+                bool otherHuman = !closed && slot.IsClaimed;
+                if (otherHuman) cmb.Items.Add(new ComboBoxItem { Content = slot.PlayerName, Tag = "keep" });
+                if (otherHuman) cmb.Items.Add(new ComboBoxItem { Content = "Kick", Tag = "kick" });
+                for (int i = 0; i < SeatRoles.Length; i++)
+                {
+                    if (otherHuman && SeatRoles[i] == "human") continue;
+                    cmb.Items.Add(new ComboBoxItem { Content = SeatNames[i], Tag = SeatRoles[i] });
+                }
+                string current = otherHuman ? "keep" : closed ? "closed" : slot.Role;
+                cmb.SelectedItem = cmb.Items.Cast<ComboBoxItem>().FirstOrDefault(x => (string)x.Tag == current);
+                int idx = index;
+                bool wasClosed = closed;
+                cmb.SelectionChanged += async (s, e) =>
+                {
+                    var ci = cmb.SelectedItem as ComboBoxItem;
+                    if (ci == null) return;
+                    string tag = (string)ci.Tag;
+                    if (tag == current || tag == "keep") return;
+                    await ChangeSeatAsync(idx, wasClosed, tag);
+                };
+                player = cmb;
+            }
+            else
+            {
+                string text;
+                Brush color = Theme.TextPrimary;
+                FontWeight weight = FontWeights.Normal;
+                if (closed) { text = "Closed"; color = Theme.TextMuted; }
+                else if (slot.IsClaimed)
+                {
+                    text = slot.PlayerName + (index == 0 && IsHostSlotOwner(st) ? " ★" : "") + (isMe ? " (you)" : "");
+                    color = Theme.GoldLight;
+                    weight = FontWeights.Bold;
+                }
+                else if (slot.IsHuman) { text = "Open"; color = Theme.TextSoft; }
+                else text = AiName(slot.Role);
+                player = new Border
+                {
+                    BorderBrush = closed ? Theme.BorderSub : Theme.Gold,
+                    BorderThickness = new Thickness(1),
+                    Height = 26,
+                    Padding = new Thickness(8, 0, 8, 0),
+                    Margin = new Thickness(0, 0, 8, 0),
+                    Child = new TextBlock { Text = text, Foreground = color, FontWeight = weight, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }
+                };
+            }
+            Grid.SetColumn(player, 1);
+            g.Children.Add(player);
+
+            // General
+            UIElement general;
+            if (canEditChoice)
+            {
+                var cmb = new ComboBox { Height = 26, Margin = new Thickness(0, 0, 8, 0) };
+                int match = 0;
+                for (int i = 0; i < FactionCatalog.All.Length; i++)
+                {
+                    var fi = FactionCatalog.All[i];
+                    cmb.Items.Add(new ComboBoxItem { Content = fi.Display(isContra), Tag = fi.Code });
+                    if (string.Equals(fi.Code, slot.Faction, StringComparison.OrdinalIgnoreCase)) match = i;
+                }
+                cmb.SelectedIndex = match;
+                int idx = index;
+                bool asSelf = isMe && !canAdminEdit;
+                cmb.SelectionChanged += async (s, e) =>
+                {
+                    var ci = cmb.SelectedItem as ComboBoxItem;
+                    if (ci == null) return;
+                    string code = Convert.ToString(ci.Tag);
+                    if (asSelf) await UpdateOwnSlotAsync(code, null, null);
+                    else await AdminUpdateSlotFieldAsync(idx, null, code, null);
+                };
+                general = cmb;
+            }
+            else
+            {
+                general = MakeCellText(closed ? "—" : FactionCatalog.GetDisplayName(slot.Faction, isContra), closed);
+            }
+            Grid.SetColumn(general, 2);
+            g.Children.Add(general);
+
+            // Team
+            UIElement team;
+            int[] teams = { 0, 1, 2, 3, 4 };
+            string[] teamNames = { "No team", "Team 1", "Team 2", "Team 3", "Team 4" };
+            if (canEditChoice)
+            {
+                var cmb = new ComboBox { Height = 26, Margin = new Thickness(0, 0, 8, 0) };
+                for (int i = 0; i < teams.Length; i++) cmb.Items.Add(new ComboBoxItem { Content = teamNames[i], Tag = teams[i] });
+                int t = Array.IndexOf(teams, slot.Team);
+                cmb.SelectedIndex = t >= 0 ? t : 0;
+                int idx = index;
+                bool asSelf = isMe && !canAdminEdit;
+                cmb.SelectionChanged += async (s, e) =>
+                {
+                    var ci = cmb.SelectedItem as ComboBoxItem;
+                    if (ci == null) return;
+                    int tm = Convert.ToInt32(ci.Tag);
+                    if (asSelf) await UpdateOwnSlotAsync(null, tm, null);
+                    else await AdminUpdateSlotFieldAsync(idx, null, null, tm);
+                };
+                team = cmb;
+            }
+            else
+            {
+                team = MakeCellText(closed ? "—" : (slot.Team > 0 ? "Team " + slot.Team : "No team"), closed);
+            }
+            Grid.SetColumn(team, 3);
+            g.Children.Add(team);
+
+            // Status
+            UIElement status;
+            if (!closed && slot.IsHuman && !slot.IsClaimed && mySlot == null && isIdle)
+            {
+                var join = new Button { Content = "Join", Style = Res("GoldButton"), Height = 26, FontSize = 12, Padding = new Thickness(10, 0, 10, 0) };
+                int idx = index;
+                join.Click += async (s, e) => await ClaimSlotAsync(idx);
+                status = join;
+            }
+            else
+            {
+                string text = ""; Brush color = Theme.TextMuted;
+                if (!closed && slot.IsClaimed) { text = slot.Ready ? "READY" : "NOT READY"; color = slot.Ready ? Theme.AccentGreen : Theme.AccentOrange; }
+                else if (!closed && slot.IsHuman) { text = "OPEN"; color = Theme.AccentGreen; }
+                else if (!closed) text = "AI";
+                status = new TextBlock { Text = text, FontSize = 11, FontWeight = FontWeights.Bold, Foreground = color, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            }
+            Grid.SetColumn(status, 4);
+            g.Children.Add(status);
+
+            if (closed) g.Opacity = 0.45;
+            row.Child = g;
+            return row;
+        }
+
+        private bool IsHostSlotOwner(VdsStatusResult st)
+        {
+            return IsLocalHostActive() || (st.Lobby.Slots.Count > 0 && st.Lobby.Slots[0].IsClaimed && st.LobbyMode == "local");
+        }
+
+        private static Border MakeCellText(string text, bool dim)
+        {
+            return new Border
+            {
+                BorderBrush = dim ? Theme.BorderSub : new SolidColorBrush(Color.FromArgb(0x80, 0xE8, 0xB4, 0x00)),
+                BorderThickness = new Thickness(1),
+                Height = 26,
+                Padding = new Thickness(8, 0, 8, 0),
+                Margin = new Thickness(0, 0, 8, 0),
+                Child = new TextBlock { Text = text, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }
+            };
+        }
+
+        private void UpdateActions(VdsStatusResult st, LobbySlotInfo mySlot)
+        {
+            bool isIdle = st.State == "idle";
+            bool isRunning = st.State == "starting" || st.State == "waiting" || st.State == "in_match";
+            bool reconnect = IsReconnectState();
+
+            if (isIdle)
+            {
+                var notReady = st.Lobby.Slots.Where(s => s.IsClaimed && !s.Ready).ToList();
+                if (mySlot == null) _txtBottomState.Text = "Pick an open slot and press Join";
+                else if (notReady.Count == 0) _txtBottomState.Text = st.IsAdmin ? "Everyone is ready — start the match" : "Everyone is ready — waiting for the host";
+                else if (notReady.Any(s => s.ClientId == _cfg.ClientId)) _txtBottomState.Text = "Waiting for you to get ready…";
+                else _txtBottomState.Text = "Waiting for " + notReady[0].PlayerName + " to get ready…";
+                _txtBottomState.Foreground = Theme.TextPrimary;
+            }
+            else if (st.State == "waiting" || st.State == "starting")
+            {
+                _txtBottomState.Text = string.Format("Match starting · {0}/{1} players in the game", st.ConnectedHumans, st.HumanSlots);
+                _txtBottomState.Foreground = Theme.GoldLight;
+            }
+            else
+            {
+                _txtBottomState.Text = reconnect ? "You dropped out — your slot is kept" : string.Format("Match running · {0}/{1} players connected", st.ConnectedHumans, st.HumanSlots);
+                _txtBottomState.Foreground = reconnect ? Theme.AccentOrange : Theme.AccentGreen;
+            }
+
+            _boxActions.Visibility = Visibility.Visible;
+            _btnStartMatch.Visibility = st.IsAdmin && isIdle ? Visibility.Visible : Visibility.Collapsed;
+            _btnReady.Visibility = mySlot != null && isIdle ? Visibility.Visible : Visibility.Collapsed;
+            _btnReady.Content = mySlot != null && mySlot.Ready ? "Not ready" : "Ready up";
+            _btnRejoin.Visibility = isRunning && mySlot != null && !GameRunning() ? Visibility.Visible : Visibility.Collapsed;
+            _btnRejoin.Content = reconnect ? "Reconnect" : (st.State == "in_match" ? "Rejoin match" : "Join match");
+            _btnSpectate.Visibility = isRunning && mySlot == null && st.Lobby.AllowSpectators ? Visibility.Visible : Visibility.Collapsed;
+            _btnStopMatch.Visibility = st.IsAdmin && isRunning ? Visibility.Visible : Visibility.Collapsed;
+            _btnLeave.Visibility = IsLocalHostActive() ? Visibility.Collapsed : Visibility.Visible;
+            _btnLeave.Content = "Leave lobby";
+
+            if (_page == "lobby")
+            {
+                bool showingReconnect = _pageReconnect.Visibility == Visibility.Visible;
+                if (showingReconnect != reconnect) ShowPage("lobby");
+            }
+        }
+
+        private bool AnyComboDropdownOpen()
+        {
+            if (_cmbModAdmin.IsDropDownOpen || _cmbMapAdmin.IsDropDownOpen) return true;
+            return HasOpenCombo(_pnlSlotRows);
+        }
+
+        private static bool HasOpenCombo(DependencyObject parent)
+        {
+            if (parent == null) return false;
+            int n = VisualTreeHelper.GetChildrenCount(parent);
+            for (int i = 0; i < n; i++)
+            {
+                var child = VisualTreeHelper.GetChild(parent, i);
+                var cb = child as ComboBox;
+                if (cb != null && cb.IsDropDownOpen) return true;
+                if (HasOpenCombo(child)) return true;
+            }
+            return false;
+        }
+
+        // ==================== LOBBY ACTIONS ====================
+        private async Task ClaimSlotAsync(int slotIndex)
+        {
+            if (!RequireNick()) return;
+            try
+            {
+                SaveConfig();
+                var st = await VdsClient.ClaimSlotAsync(_activeServerAddr, _cfg.ClientId, GetCleanPlayerName(), slotIndex, CurrentAdminToken());
+                _renderedLobbySig = "";
+                ApplyServerStatus(st);
+            }
+            catch (Exception ex) { ShowActionError(ex.Message); }
+        }
+
+        private async Task ToggleReadyAsync()
+        {
+            var me = MySlot(_lastStatus);
+            if (me == null) return;
+            await UpdateOwnSlotAsync(null, null, !me.Ready);
+        }
+
+        private async Task UpdateOwnSlotAsync(string faction, int? team, bool? ready)
+        {
+            try
+            {
+                var st = await VdsClient.UpdatePlayerSlotAsync(_activeServerAddr, _cfg.ClientId, faction, team, ready, GetCleanPlayerName(), CurrentAdminToken());
+                _renderedLobbySig = "";
+                ApplyServerStatus(st);
+            }
+            catch (Exception ex) { ShowActionError(ex.Message); }
+        }
+
+        private async Task SyncPlayerNameAsync()
+        {
+            SaveConfig();
+            if (_lastStatus == null || !_lastStatus.Online || _lastStatus.Lobby == null || _lastStatus.State != "idle") return;
+            var me = MySlot(_lastStatus);
+            if (me != null && !string.IsNullOrEmpty(GetCleanPlayerName()) && me.PlayerName != GetCleanPlayerName())
+                await UpdateOwnSlotAsync(null, null, null);
+        }
+
+        private async Task AdminUpdateModAsync()
+        {
+            if (_lastStatus == null || !_lastStatus.IsAdmin) return;
+            string sel = Convert.ToString(_cmbModAdmin.SelectedItem) ?? "";
+            string modVal = sel == "Vanilla" ? "" : sel;
+            try
+            {
+                _loadedMapsKey = "";
+                _serverMaps = new List<MapEntry>();
+                var st = await VdsClient.UpdateLobbyConfigAsync(_activeServerAddr, CurrentAdminToken(), null, modVal, null, null);
+                _renderedLobbySig = "";
+                ApplyServerStatus(st);
+            }
+            catch (Exception ex) { ShowActionError(ex.Message); }
+        }
+
+        private async Task AdminUpdateMapAsync()
+        {
+            if (_lastStatus == null || !_lastStatus.IsAdmin) return;
+            var mp = _cmbMapAdmin.SelectedItem as MapEntry;
+            if (mp == null) return;
+            try
+            {
+                var slots = CloneSlots(_lastStatus.Lobby.Slots);
+                int max = mp.MaxPlayers >= 2 ? Math.Min(MaxSlots, mp.MaxPlayers) : MaxSlots;
+                List<LobbySlotInfo> trimmed = null;
+                if (slots.Count > max)
+                {
+                    // Close the slots the new map has no room for, keeping seated players first.
+                    trimmed = slots.OrderByDescending(s => s.IsClaimed).ThenBy(s => s.Index).Take(max).OrderBy(s => s.Index).ToList();
+                    if (trimmed.Count(s => s.IsHuman) < 1) trimmed[0].Role = "human";
+                }
+                var st = await VdsClient.UpdateLobbyConfigAsync(_activeServerAddr, CurrentAdminToken(), mp.CanonicalPath, null, null, trimmed);
+                _renderedLobbySig = "";
+                ApplyServerStatus(st);
+            }
+            catch (Exception ex) { ShowActionError(ex.Message); }
+        }
+
+        private async Task AdminSetAllowSpectatorsAsync(bool allow)
+        {
+            if (_lastStatus == null || !_lastStatus.IsAdmin) return;
+            try
+            {
+                var st = await VdsClient.UpdateLobbyConfigAsync(_activeServerAddr, CurrentAdminToken(), null, null, null, null, allow);
+                _renderedLobbySig = "";
+                ApplyServerStatus(st);
+            }
+            catch (Exception ex) { ShowActionError(ex.Message); }
+        }
+
+        // Player box menu: Open / Closed / Easy / Medium / Hard Army / Kick
+        private async Task ChangeSeatAsync(int index, bool wasClosed, string choice)
+        {
+            if (_lastStatus == null || !_lastStatus.IsAdmin || _lastStatus.Lobby == null) return;
+            var slots = CloneSlots(_lastStatus.Lobby.Slots);
+
+            if (choice == "kick")
+            {
+                try
+                {
+                    var st = await VdsClient.KickSlotAsync(_activeServerAddr, CurrentAdminToken(), index);
+                    _renderedLobbySig = "";
+                    ApplyServerStatus(st);
+                }
+                catch (Exception ex) { ShowActionError(ex.Message); }
+                return;
+            }
+
+            if (wasClosed)
+            {
+                if (choice == "closed") return;
+                if (slots.Count >= MaxSlots) return;
+                slots.Add(new LobbySlotInfo { Index = slots.Count, Role = choice, Faction = "random", Team = 0, Ready = choice != "human" });
+            }
+            else if (choice == "closed")
+            {
+                if (slots.Count <= 2)
+                {
+                    ShowActionError("A game needs at least 2 slots.");
+                    _renderedLobbySig = "";
+                    ApplyServerStatus(_lastStatus);
+                    return;
+                }
+                slots.RemoveAt(index);
+            }
+            else
+            {
+                slots[index].Role = choice;
+                slots[index].ClientId = "";
+            }
+
+            if (slots.Count(s => s.IsHuman) < 1)
+            {
+                ShowActionError("Keep at least one slot for a player.");
+                _renderedLobbySig = "";
+                ApplyServerStatus(_lastStatus);
+                return;
+            }
+            await PushAdminSlotsAsync(slots);
+        }
+
+        private async Task AdminUpdateSlotFieldAsync(int slotIndex, string role, string faction, int? team)
+        {
+            if (_lastStatus == null || !_lastStatus.IsAdmin || _lastStatus.Lobby == null) return;
+            var slots = CloneSlots(_lastStatus.Lobby.Slots);
+            if (slotIndex < 0 || slotIndex >= slots.Count) return;
+            if (role != null)
+            {
+                slots[slotIndex].Role = role;
+                if (role != "human") slots[slotIndex].ClientId = "";
+            }
+            if (faction != null) slots[slotIndex].Faction = faction;
+            if (team.HasValue) slots[slotIndex].Team = team.Value;
+            await PushAdminSlotsAsync(slots);
+        }
+
+        private async Task PushAdminSlotsAsync(List<LobbySlotInfo> slots)
+        {
+            try
+            {
+                var st = await VdsClient.UpdateLobbyConfigAsync(_activeServerAddr, CurrentAdminToken(), null, null, null, slots);
+                _renderedLobbySig = "";
+                ApplyServerStatus(st);
+            }
+            catch (Exception ex) { ShowActionError(ex.Message); }
+        }
+
+        private async Task AdminStartMatchAsync()
+        {
+            if (_lastStatus == null || !_lastStatus.IsAdmin || _lastStatus.Lobby == null) return;
+            int open = _lastStatus.Lobby.Slots.Count(s => s.IsHuman && !s.IsClaimed);
+            if (open > 0)
+            {
+                var ans = MessageBox.Show(
+                    string.Format("{0} open slot(s) have no player.\nThe server will wait for players to fill them.\n\nStart anyway?", open),
+                    "Open slots", MessageBoxButton.YesNo, MessageBoxImage.Question);
+                if (ans != MessageBoxResult.Yes) return;
+            }
+            try
+            {
+                _btnStartMatch.IsEnabled = false;
+                var st = await VdsClient.StartLobbyMatchAsync(_activeServerAddr, CurrentAdminToken(), false);
+                _renderedLobbySig = "";
+                ApplyServerStatus(st);
+            }
+            catch (Exception ex) { ShowActionError("Could not start the match: " + ex.Message); }
+            finally { _btnStartMatch.IsEnabled = true; }
+        }
+
+        private async Task AdminStopMatchAsync()
+        {
+            var ans = MessageBox.Show("Stop the match for everyone?", "Stop match", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (ans != MessageBoxResult.Yes) return;
+            try
+            {
+                await VdsClient.StopMatchAsync(_activeServerAddr, CurrentAdminToken());
+                _renderedLobbySig = "";
+                await PollActiveServerAsync();
+            }
+            catch (Exception ex) { ShowActionError("Could not stop the match: " + ex.Message); }
+        }
+
+        // ==================== LAUNCH GAME CLIENT ====================
+        private void LaunchClaimedGame(bool isAutoLaunch)
+        {
+            var me = MySlot(_lastStatus);
+            if (me == null)
+            {
+                if (!isAutoLaunch) ShowActionError("Take a slot first.");
+                return;
+            }
+            LaunchGameClient(me.Index, false, isAutoLaunch);
+        }
+
+        private void LaunchSpectator()
+        {
+            if (_lastStatus == null || _lastStatus.Lobby == null) return;
+            LaunchGameClient(0, true, false);
+        }
+
+        private void LaunchGameClient(int slotIndex, bool spectate, bool isAutoLaunch)
+        {
+            if (!File.Exists(_paths.GeneralsExe))
+            {
+                ShowActionError("generalszh.exe not found at: " + _paths.GeneralsExe);
+                return;
+            }
+            if (string.IsNullOrEmpty(_cfg.GameDir) || !File.Exists(Path.Combine(_cfg.GameDir, "INIZH.big")))
+            {
+                ShowActionError("Pick your Zero Hour folder first (Options → Zero Hour folder → Browse).");
+                return;
+            }
+            if (!spectate && GameRunning()) return;
+
+            string serverMod = _lastStatus != null && _lastStatus.Lobby != null ? _lastStatus.Lobby.Mod : "";
+            var matchedMod = ModMatcher.FindLocalMod(serverMod, _localMods);
+            if (!string.IsNullOrEmpty(serverMod) && matchedMod == null)
+            {
+                ShowActionError("You are missing the mod \"" + serverMod + "\".\nInstall it with GenLauncher, then pick your Zero Hour folder again in Options.");
+                return;
+            }
+
+            string stagedMod = "";
+            try
+            {
+                if (matchedMod != null && !string.IsNullOrEmpty(matchedMod.RelativeOrFullPath))
+                    stagedMod = SystemHelper.StageMod(_cfg.GameDir, matchedMod.RelativeOrFullPath, null, AppendLog);
+            }
+            catch (Exception ex)
+            {
+                ShowActionError("Could not prepare the mod: " + ex.Message);
+                return;
+            }
+
+            SaveConfig();
+            string host = VdsClient.ExtractHost(_activeServerAddr);
+            int gamePort = (_lastStatus != null && _lastStatus.GamePort > 0) ? _lastStatus.GamePort : 8088;
+
+            var sb = new StringBuilder();
+            sb.AppendFormat("-connect {0}:{1} -name \"{2}\" {3} {4}", host, gamePort,
+                GetCleanPlayerName().Replace("\"", ""), spectate ? "-spectate" : "-slot", slotIndex);
+            if (_cfg.Windowed) sb.Append(" -win");
+            sb.AppendFormat(" -xres {0} -yres {1}", _cfg.Width, _cfg.Height);
+            if (!string.IsNullOrEmpty(stagedMod)) sb.AppendFormat(" -mod \"{0}\"", stagedMod);
+
+            AppendLog("[Client] Launching: generalszh.exe " + sb);
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = _paths.GeneralsExe,
+                    WorkingDirectory = _cfg.GameDir,
+                    Arguments = sb.ToString(),
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+                proc.OutputDataReceived += (s, e) => { if (e.Data != null) AppendLog("[Game] " + e.Data); };
+                proc.ErrorDataReceived += (s, e) => { if (e.Data != null) AppendLog("[Game ERR] " + e.Data); };
+                proc.Exited += (s, e) =>
+                {
+                    int ec = 0;
+                    try { ec = proc.ExitCode; } catch { }
+                    AppendLog("[Client] Game exited (code=" + ec + ")");
+                    Dispatcher.BeginInvoke(new Action(async () => { _renderedLobbySig = ""; await PollActiveServerAsync(); }));
+                };
+                proc.Start();
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+                if (!spectate)
+                {
+                    _clientProc = proc;
+                    if (_lastStatus != null) _launchedMatchId = _lastStatus.MatchId;
+                    _renderedLobbySig = "";
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowActionError("Could not start Zero Hour:\n" + ex.Message);
+            }
+        }
+
+        // ==================== UTILITIES ====================
+        private void BrowseGameDir()
+        {
+            var dlg = new OpenFileDialog
+            {
+                Title = "Select INIZH.big inside your Zero Hour folder",
+                Filter = "Zero Hour Data (INIZH.big)|INIZH.big|All files (*.*)|*.*",
+                FileName = "INIZH.big"
+            };
+            if (Directory.Exists(_cfg.GameDir)) dlg.InitialDirectory = _cfg.GameDir;
+            if (dlg.ShowDialog(this) == true)
+            {
+                _cfg.GameDir = Path.GetDirectoryName(dlg.FileName);
+                _localMods = SystemHelper.ScanMods(_cfg.GameDir);
+                UpdateGameDirBox();
+                SaveConfig();
+                _renderedLobbySig = "";
+                if (_lastStatus != null && _lastStatus.Online && _lastStatus.Lobby != null)
+                    RenderConnectedLobby(_lastStatus, MySlot(_lastStatus));
+            }
+        }
+
+        private void OpenLogsFolder()
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(_logFile);
+                Directory.CreateDirectory(dir);
+                Process.Start("explorer.exe", "\"" + dir + "\"");
+            }
+            catch (Exception ex) { ShowActionError("Could not open the logs folder: " + ex.Message); }
+        }
+
+        private void AppendLog(string line)
+        {
+            string entry = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ") + line;
+            lock (_logBuffer)
+            {
+                _logBuffer.Add(entry);
+                if (_logBuffer.Count > 1000) _logBuffer.RemoveRange(0, _logBuffer.Count - 1000);
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(_logFile));
+                    File.AppendAllText(_logFile, entry + Environment.NewLine);
+                }
+                catch { }
+            }
+        }
+
+        private string GetCleanPlayerName()
+        {
+            return SanitizeNick(_txtPlayerName != null ? _txtPlayerName.Text : _cfg.PlayerName);
+        }
+
+        private void SaveConfig()
+        {
+            _cfg.Mode = _isOnlineMode ? "online" : "local";
+            string nick = GetCleanPlayerName();
+            if (!string.IsNullOrEmpty(nick)) _cfg.PlayerName = nick;
+            string res = Convert.ToString(_cmbRes.SelectedItem) ?? "1280x720";
+            var parts = res.Split('x');
+            int w, h;
+            if (parts.Length == 2 && int.TryParse(parts[0], out w) && int.TryParse(parts[1], out h))
+            {
+                _cfg.Width = w; _cfg.Height = h;
+            }
+            _cfg.Windowed = _chkWindowed.IsChecked == true;
+            _cfg.AutoLaunch = _chkAutoLaunch.IsChecked == true;
+            try { JsonConfigStore.SaveLauncher(_paths.LauncherJsonPath, _cfg); } catch { }
+        }
+
+        private static List<LobbySlotInfo> CloneSlots(List<LobbySlotInfo> src)
+        {
+            return src.Select(s => new LobbySlotInfo
+            {
+                Index = s.Index,
+                Role = s.Role,
+                Faction = s.Faction,
+                Team = s.Team,
+                ClientId = s.ClientId,
+                PlayerName = s.PlayerName,
+                Ready = s.Ready
+            }).ToList();
+        }
+
+        private void ShowActionError(string msg)
+        {
+            AppendLog("[Error] " + msg);
+            if (_previewMode) return;
+            MessageBox.Show(msg, "Gary's Patch", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
+        // ==================== SELF-TEST & PREVIEW ====================
+        private bool _previewMode;
+
+        // States: host, guest, find, options, reconnect
+        public void SetupPreview(string state)
+        {
+            _previewMode = true;
+            _pollTimer.Stop();
+            _discoveryTimer.Stop();
+            _suppressUiEvents = true;
+            bool host = state != "guest";
+            _txtPlayerName.Text = host ? "Commander" : "Alex";
+            _txtNickOpt.Text = _txtPlayerName.Text;
+            _suppressUiEvents = false;
+            _isOnlineMode = false;
+            _activeServerAddr = host ? "127.0.0.1:18970" : "192.168.1.20:8088";
+            string me = _cfg.ClientId;
+            var fake = new VdsStatusResult
+            {
+                Online = true,
+                PingMs = host ? 1 : 61,
+                Protocol = 16,
+                ServerName = host ? "Server 1" : "Commander's game",
+                LobbyMode = "local",
+                State = state == "reconnect" ? "in_match" : "idle",
+                MatchId = state == "reconnect" ? 7 : 0,
+                IsAdmin = host && state != "reconnect",
+                AvailableMods = new List<string> { "Contra 10.0.2 Beta 2 Patch 1" },
+                Lobby = new LobbyStateInfo
+                {
+                    Revision = 4,
+                    Map = "Armored Fury",
+                    Mod = "Contra 10.0.2 Beta 2 Patch 1",
+                    Seed = 42,
+                    AllowSpectators = true,
+                    Slots = new List<LobbySlotInfo>
+                    {
+                        new LobbySlotInfo { Index = 0, Role = "human", Faction = "random", Team = 1, ClientId = host ? me : "host-1", PlayerName = "Commander", Ready = true },
+                        new LobbySlotInfo { Index = 1, Role = "human", Faction = "china_nuke", Team = 1, ClientId = host ? "friend-1" : me, PlayerName = "Alex", Ready = false },
+                        new LobbySlotInfo { Index = 2, Role = "ai_hard", Faction = "gla_demo", Team = 2, Ready = true },
+                        new LobbySlotInfo { Index = 3, Role = "ai_medium", Faction = "usa_laser", Team = 2, Ready = true },
+                        new LobbySlotInfo { Index = 4, Role = "ai_easy", Faction = "random", Team = 0, Ready = true },
+                        new LobbySlotInfo { Index = 5, Role = "human", Faction = "random", Team = 0 }
+                    }
+                }
+            };
+            _renderedLobbySig = "";
+            _page = "lobby";
+            ApplyServerStatus(fake);
+            if (state == "find")
+            {
+                _cfg.OnlineServer = "203.0.113.10:8088";
+                _onlineProbe = new VdsStatusResult
+                {
+                    Online = true, PingMs = 24, Protocol = 16, ServerName = "Server 1", State = "idle",
+                    Lobby = new LobbyStateInfo { Map = "Armored Fury", Mod = "Contra 10.0.2 Beta 2 Patch 1", Slots = fake.Lobby.Slots }
+                };
+                _lanServers = new List<DiscoveredServerInfo>
+                {
+                    new DiscoveredServerInfo { Address = "192.168.1.20:8088", Name = "Alex's game", State = "idle", Map = "Tournament Desert", Mod = "", HumansClaimed = 1, HumanSlots = 3, PingMs = 3 },
+                    new DiscoveredServerInfo { Address = "10.147.17.9:8088", Name = "Sam's game", State = "in_match", Map = "Twilight Flame", Mod = "", HumansClaimed = 2, HumanSlots = 2, PingMs = 61 }
+                };
+                ShowPage("find");
+            }
+            else if (state == "options") ShowPage("options");
+            else ShowPage("lobby");
+        }
+
+        public string GetSelfTestSummary()
+        {
+            string lobbyCheck = "FAIL";
+            using (var srv = new LocalLobbyServer("SelfTest Lobby", _paths.GeneralsExe, _cfg.GameDir, _localMods, 18971, null))
+            {
+                srv.Start();
+                string addr = "127.0.0.1:" + srv.HttpPort;
+                var stAdmin = VdsClient.FetchStatus(addr, "host1", srv.AdminToken, 2000);
+                var stPlayer = VdsClient.FetchStatus(addr, "friend1", "", 2000);
+                if (!stAdmin.Online || !stAdmin.IsAdmin || stPlayer.IsAdmin)
+                    throw new InvalidOperationException("Admin/Player role check failed");
+                var claimed = VdsClient.ClaimSlotAsync(addr, "friend1", "Friend", 1).GetAwaiter().GetResult();
+                if (claimed.Lobby == null || claimed.Lobby.Slots[1].PlayerName != "Friend")
+                    throw new InvalidOperationException("Player claim slot failed");
+                var updated = VdsClient.UpdatePlayerSlotAsync(addr, "friend1", "random", 0, true, "Friend").GetAwaiter().GetResult();
+                if (!updated.Lobby.Slots[1].Ready || updated.Lobby.Slots[1].Faction != "random" || updated.Lobby.Slots[1].Team != 0)
+                    throw new InvalidOperationException("Random general / No team update failed");
+                var renamed = VdsClient.UpdateLobbyConfigAsync(addr, srv.AdminToken, null, null, null, null, false, "Server 1").GetAwaiter().GetResult();
+                if (renamed.ServerName != "Server 1" || renamed.Lobby.AllowSpectators)
+                    throw new InvalidOperationException("Rename / allow spectators failed");
+                bool blocked = false;
+                try { VdsClient.UpdateLobbyConfigAsync(addr, "", "Tournament Desert", null, null, null).GetAwaiter().GetResult(); }
+                catch { blocked = true; }
+                if (!blocked) throw new InvalidOperationException("Non-admin config edit should be rejected");
+                // TheSuperHackers @bugfix QA 2026-12-19 one lobby must be listed once, whatever adapters answered.
+                var discovered = LanDiscovery.Discover(srv, "", 900);
+                Console.WriteLine("[LauncherSelfTest] Discovered: " + string.Join(" | ", discovered.Select(d => d.Name + "@" + d.Address)));
+                var dupes = discovered.GroupBy(d => d.Name).Where(g => g.Count() > 1).Select(g => g.Key).ToList();
+                if (dupes.Count > 0)
+                    throw new InvalidOperationException("Lobby listed more than once: " + string.Join(", ", dupes));
+                if (SanitizeNick("  a,b:c;defghijklmnop") != "abcdefghijkl")
+                    throw new InvalidOperationException("Nickname rules failed");
+                lobbyCheck = "OK";
+            }
+
+            return string.Format("Mode={0} GameDir={1} Mods={2} LocalLobby={3} VCx86={4}",
+                _paths.IsRepoMode ? "Repo" : "Friend",
+                string.IsNullOrEmpty(_cfg.GameDir) ? "Missing" : "OK",
+                _localMods.Count,
+                lobbyCheck,
+                SystemHelper.IsVcRedistX86Installed());
+        }
+    }
+}

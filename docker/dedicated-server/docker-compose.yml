@@ -1,0 +1,26 @@
+services:
+  zh-dedicated:
+    build: .
+    container_name: zh-dedicated
+    platform: linux/amd64
+    restart: unless-stopped
+    ports:
+      - "${GAME_PORT:-8088}:${GAME_PORT:-8088}/udp"
+      - "${STATUS_PORT:-8088}:${STATUS_PORT:-8088}/tcp"
+    environment:
+      SERVER_NAME: "${SERVER_NAME:-Zero Hour Dedicated Server}"
+      PUBLIC_HOST: "${PUBLIC_HOST:-}"
+      GAME_PORT: "${GAME_PORT:-8088}"
+      STATUS_PORT: "${STATUS_PORT:-8088}"
+      ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
+      AUTO_START: "${AUTO_START:-false}"
+      DEFAULT_MAP: "${DEFAULT_MAP:-Tournament Desert}"
+      DEFAULT_PLAYERS: "${DEFAULT_PLAYERS:-human:usa@1,human:china@1,ai_hard:gla@2}"
+      DEFAULT_MOD: "${DEFAULT_MOD:-}"
+      DEFAULT_SEED: "${DEFAULT_SEED:-42}"
+      DEFAULT_START_TIMEOUT: "${DEFAULT_START_TIMEOUT:-900}"
+    volumes:
+      - ./bundle/bin:/srv/zh/bin:ro
+      - ./bundle/data:/srv/zh/data:ro
+      - ./bundle/mods:/srv/zh/mods:ro
+      - ./logs:/srv/zh/logs

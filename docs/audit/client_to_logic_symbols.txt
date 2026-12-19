@@ -1,0 +1,9 @@
+Object                 files=  67 hits=  380
+ThePlayerList          files=  25 hits=  147
+TheGameLogic           files=  52 hits=  287
+ThePartitionManager    files=  11 hits=   28
+TheAI                  files=   3 hits=    6
+Player                 files=  47 hits=  184
+getObject              files=  36 hits=  289
+TheTerrainLogic        files=  14 hits=   60
+TheScriptEngine        files=  21 hits=   65

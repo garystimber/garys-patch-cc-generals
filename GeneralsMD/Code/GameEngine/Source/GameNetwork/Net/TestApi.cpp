@@ -1,0 +1,2119 @@
+/*
+**	Command & Conquer Generals Zero Hour(tm)
+**	Copyright 2025 TheSuperHackers
+**
+**	This program is free software: you can redistribute it and/or modify
+**	it under the terms of the GNU General Public License as published by
+**	the Free Software Foundation, either version 3 of the License, or
+**	(at your option) any later version.
+**
+**	This program is distributed in the hope that it will be useful,
+**	but WITHOUT ANY WARRANTY; without even the implied warranty of
+**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**	GNU General Public License for more details.
+**
+**	You should have received a copy of the GNU General Public License
+**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+#include "PreRTS.h" // Must be first in every GameEngine cpp
+
+#include "GameNetwork/Net/TestApi.h"
+
+#if defined(RTS_HAS_NETCODE) && defined(RTS_TEST_API)
+
+#ifndef INVALID_SOCKET
+#include <winsock2.h>
+#endif
+
+#include "Common/DisabledTypes.h"
+#include "Common/Energy.h"
+#include "Common/FramePacer.h"
+#include "Common/GameEngine.h"
+#include "Common/GlobalData.h"
+#include "Common/KindOf.h"
+#include "Common/MessageStream.h"
+#include "Common/Money.h"
+#include "Common/NameKeyGenerator.h"
+#include "Common/ObjectStatusTypes.h"
+#include "Common/Player.h"
+#include "Common/PlayerList.h"
+#include "Common/ThingTemplate.h"
+#include "Common/Upgrade.h"
+#include "GameClient/ControlBar.h"
+#include "GameClient/Display.h"
+#include "GameClient/Drawable.h"
+#include "GameClient/GadgetPushButton.h"
+#include "GameClient/GameClient.h"
+#include "GameClient/GameWindow.h"
+#include "GameClient/GameWindowManager.h"
+#include "GameClient/InGameUI.h"
+#include "GameClient/KeyDefs.h"
+#include "GameClient/Keyboard.h"
+#include "GameClient/Mouse.h"
+#include "GameClient/Shell.h"
+#include "GameClient/View.h"
+#include "GameLogic/ExperienceTracker.h"
+#include "GameLogic/GameLogic.h"
+#include "GameLogic/Module/BodyModule.h"
+#include "GameLogic/Module/ProductionUpdate.h"
+#include "GameLogic/Module/UpdateModule.h"
+#include "GameLogic/Object.h"
+#include "GameNetwork/Net/ClientSnapshotApplier.h"
+#include "GameNetwork/Net/NetClient.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+// Defined in Win32Mouse.cpp (keeps GameEngineDevice headers out of z_gameengine).
+extern bool testApiInjectWin32MouseEvent(unsigned int msg, unsigned int wParam, long lParam, unsigned long time);
+
+namespace Net
+{
+
+// Sentinel checked by scripts/make-friend-package.ps1 to guarantee RTS_TEST_API is never shipped.
+static const char* const kTestApiBuildMarker = "ZH_TEST_API_BUILD_ENABLED";
+
+namespace
+{
+
+uint64_t nowWallMs()
+{
+	return static_cast<uint64_t>(::GetTickCount64());
+}
+
+uint32_t currentLogicFrame()
+{
+	return TheGameLogic ? static_cast<uint32_t>(TheGameLogic->getFrame()) : 0u;
+}
+
+uint32_t currentAppliedFrame()
+{
+	return TheNetClient ? TheNetClient->appliedFrame() : 0u;
+}
+
+std::string jsonEscape(const std::string& s)
+{
+	std::string out;
+	out.reserve(s.size() + 2);
+	out.push_back('"');
+	for (unsigned char c : s)
+	{
+		switch (c)
+		{
+			case '"':  out += "\\\""; break;
+			case '\\': out += "\\\\"; break;
+			case '\b': out += "\\b"; break;
+			case '\f': out += "\\f"; break;
+			case '\n': out += "\\n"; break;
+			case '\r': out += "\\r"; break;
+			case '\t': out += "\\t"; break;
+			default:
+				if (c < 0x20)
+				{
+					char buf[8];
+					std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+					out += buf;
+				}
+				else
+				{
+					out.push_back(static_cast<char>(c));
+				}
+				break;
+		}
+	}
+	out.push_back('"');
+	return out;
+}
+
+std::string jsonEscape(const char* s)
+{
+	return jsonEscape(std::string(s ? s : ""));
+}
+
+std::string jsonNum(double v)
+{
+	if (!std::isfinite(v))
+		return "null";
+	char buf[64];
+	if (std::floor(v) == v && std::fabs(v) < 1e15)
+		std::snprintf(buf, sizeof(buf), "%.0f", v);
+	else
+		std::snprintf(buf, sizeof(buf), "%.3f", v);
+	return buf;
+}
+
+std::string trim(const std::string& s)
+{
+	size_t a = 0;
+	while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+	size_t b = s.size();
+	while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+	return s.substr(a, b - a);
+}
+
+std::string toUpper(std::string s)
+{
+	for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+	return s;
+}
+
+bool iequals(const std::string& a, const std::string& b)
+{
+	return _stricmp(a.c_str(), b.c_str()) == 0;
+}
+
+// Minimal recursive-descent JSON value for NDJSON request decoding.
+struct JVal
+{
+	enum Type { Null, Bool, Number, String, Array, Object } type = Null;
+	bool b = false;
+	double n = 0.0;
+	std::string s;
+	std::vector<JVal> arr;
+	std::map<std::string, JVal> obj;
+
+	const JVal* get(const char* k) const
+	{
+		if (type != Object) return nullptr;
+		auto it = obj.find(k);
+		return (it == obj.end()) ? nullptr : &it->second;
+	}
+	bool has(const char* k) const { return get(k) != nullptr; }
+	std::string str(const char* k, const std::string& def = "") const
+	{
+		const JVal* v = get(k);
+		return (v && v->type == String) ? v->s : def;
+	}
+	double num(const char* k, double def = 0.0) const
+	{
+		const JVal* v = get(k);
+		return (v && v->type == Number) ? v->n : def;
+	}
+	int64_t i64(const char* k, int64_t def = 0) const
+	{
+		const JVal* v = get(k);
+		return (v && v->type == Number) ? static_cast<int64_t>(v->n) : def;
+	}
+	int i32(const char* k, int def = 0) const
+	{
+		return static_cast<int>(i64(k, def));
+	}
+	bool flag(const char* k, bool def = false) const
+	{
+		const JVal* v = get(k);
+		if (!v) return def;
+		if (v->type == Bool) return v->b;
+		if (v->type == Number) return v->n != 0.0;
+		return def;
+	}
+};
+
+struct JParser
+{
+	const char* p;
+	const char* end;
+
+	void ws()
+	{
+		while (p < end && std::isspace(static_cast<unsigned char>(*p))) ++p;
+	}
+	bool parse(JVal& out)
+	{
+		ws();
+		if (p >= end) return false;
+		char c = *p;
+		if (c == '{') return parseObj(out);
+		if (c == '[') return parseArr(out);
+		if (c == '"') { out.type = JVal::String; return parseStr(out.s); }
+		if (c == 't' && end - p >= 4 && std::memcmp(p, "true", 4) == 0) { p += 4; out.type = JVal::Bool; out.b = true; return true; }
+		if (c == 'f' && end - p >= 5 && std::memcmp(p, "false", 5) == 0) { p += 5; out.type = JVal::Bool; out.b = false; return true; }
+		if (c == 'n' && end - p >= 4 && std::memcmp(p, "null", 4) == 0) { p += 4; out.type = JVal::Null; return true; }
+		if (c == '-' || (c >= '0' && c <= '9'))
+		{
+			char* ep = nullptr;
+			out.n = std::strtod(p, &ep);
+			if (ep == p) return false;
+			p = ep;
+			out.type = JVal::Number;
+			return true;
+		}
+		return false;
+	}
+	bool parseStr(std::string& out)
+	{
+		if (p >= end || *p != '"') return false;
+		++p;
+		out.clear();
+		while (p < end)
+		{
+			char c = *p++;
+			if (c == '"') return true;
+			if (c == '\\')
+			{
+				if (p >= end) return false;
+				char e = *p++;
+				switch (e)
+				{
+					case '"': out.push_back('"'); break;
+					case '\\': out.push_back('\\'); break;
+					case '/': out.push_back('/'); break;
+					case 'b': out.push_back('\b'); break;
+					case 'f': out.push_back('\f'); break;
+					case 'n': out.push_back('\n'); break;
+					case 'r': out.push_back('\r'); break;
+					case 't': out.push_back('\t'); break;
+					case 'u':
+						if (end - p < 4) return false;
+						{
+							char hex[5] = { p[0], p[1], p[2], p[3], 0 };
+							unsigned cp = static_cast<unsigned>(std::strtoul(hex, nullptr, 16));
+							out.push_back(cp < 128 ? static_cast<char>(cp) : '?');
+							p += 4;
+						}
+						break;
+					default: out.push_back(e); break;
+				}
+			}
+			else
+			{
+				out.push_back(c);
+			}
+		}
+		return false;
+	}
+	bool parseArr(JVal& out)
+	{
+		++p; // '['
+		out.type = JVal::Array;
+		out.arr.clear();
+		ws();
+		if (p < end && *p == ']') { ++p; return true; }
+		while (p < end)
+		{
+			JVal item;
+			if (!parse(item)) return false;
+			out.arr.push_back(std::move(item));
+			ws();
+			if (p < end && *p == ',') { ++p; continue; }
+			if (p < end && *p == ']') { ++p; return true; }
+			return false;
+		}
+		return false;
+	}
+	bool parseObj(JVal& out)
+	{
+		++p; // '{'
+		out.type = JVal::Object;
+		out.obj.clear();
+		ws();
+		if (p < end && *p == '}') { ++p; return true; }
+		while (p < end)
+		{
+			ws();
+			std::string k;
+			if (!parseStr(k)) return false;
+			ws();
+			if (p >= end || *p != ':') return false;
+			++p;
+			JVal v;
+			if (!parse(v)) return false;
+			out.obj[std::move(k)] = std::move(v);
+			ws();
+			if (p < end && *p == ',') { ++p; continue; }
+			if (p < end && *p == '}') { ++p; return true; }
+			return false;
+		}
+		return false;
+	}
+};
+
+std::string buildReply(int64_t id, bool ok, const std::string& bodyJson, const char* errMsg = nullptr)
+{
+	std::ostringstream os;
+	os << "{\"id\":" << id
+	   << ",\"ok\":" << (ok ? "true" : "false")
+	   << ",\"frame\":" << currentLogicFrame()
+	   << ",\"appliedFrame\":" << currentAppliedFrame()
+	   << ",\"wallMs\":" << nowWallMs();
+	if (ok)
+		os << ",\"result\":" << (bodyJson.empty() ? "null" : bodyJson);
+	else
+		os << ",\"error\":" << jsonEscape(errMsg ? errMsg : "error");
+	os << "}\n";
+	return os.str();
+}
+
+const char* contextName(ControlBarContext ctx)
+{
+	switch (ctx)
+	{
+		case CB_CONTEXT_NONE: return "NONE";
+		case CB_CONTEXT_COMMAND: return "COMMAND";
+		case CB_CONTEXT_STRUCTURE_INVENTORY: return "STRUCTURE_INVENTORY";
+		case CB_CONTEXT_BEACON: return "BEACON";
+		case CB_CONTEXT_UNDER_CONSTRUCTION: return "UNDER_CONSTRUCTION";
+		case CB_CONTEXT_MULTI_SELECT: return "MULTI_SELECT";
+		case CB_CONTEXT_OBSERVER_INFO: return "OBSERVER_INFO";
+		case CB_CONTEXT_OBSERVER_LIST: return "OBSERVER_LIST";
+		case CB_CONTEXT_OCL_TIMER: return "OCL_TIMER";
+		default: return "UNKNOWN";
+	}
+}
+
+const char* availabilityName(CommandAvailability a)
+{
+	switch (a)
+	{
+		case COMMAND_RESTRICTED: return "RESTRICTED";
+		case COMMAND_AVAILABLE: return "AVAILABLE";
+		case COMMAND_ACTIVE: return "ACTIVE";
+		case COMMAND_HIDDEN: return "HIDDEN";
+		case COMMAND_NOT_READY: return "NOT_READY";
+		case COMMAND_CANT_AFFORD: return "CANT_AFFORD";
+		default: return "UNKNOWN";
+	}
+}
+
+const char* damageStateName(BodyDamageType d)
+{
+	switch (d)
+	{
+		case BODY_PRISTINE: return "PRISTINE";
+		case BODY_DAMAGED: return "DAMAGED";
+		case BODY_REALLYDAMAGED: return "REALLYDAMAGED";
+		case BODY_RUBBLE: return "RUBBLE";
+		default: return "UNKNOWN";
+	}
+}
+
+bool parseKindOf(const std::string& raw, KindOfType& out)
+{
+	const std::string u = toUpper(raw);
+	struct Entry { const char* name; KindOfType kind; };
+	static const Entry kTable[] = {
+		{ "COMMANDCENTER", KINDOF_COMMANDCENTER },
+		{ "STRUCTURE", KINDOF_STRUCTURE },
+		{ "DOZER", KINDOF_DOZER },
+		{ "HARVESTER", KINDOF_HARVESTER },
+		{ "INFANTRY", KINDOF_INFANTRY },
+		{ "VEHICLE", KINDOF_VEHICLE },
+		{ "AIRCRAFT", KINDOF_AIRCRAFT },
+		{ "POWERED", KINDOF_POWERED },
+		{ "FS_POWER", KINDOF_FS_POWER },
+		{ "FS_BARRACKS", KINDOF_FS_BARRACKS },
+		{ "FS_WARFACTORY", KINDOF_FS_WARFACTORY },
+		{ "FS_SUPPLY_CENTER", KINDOF_FS_SUPPLY_CENTER },
+		{ "FS_AIRFIELD", KINDOF_FS_AIRFIELD },
+		{ "FS_STRATEGY_CENTER", KINDOF_FS_STRATEGY_CENTER },
+		{ "FS_SUPERWEAPON", KINDOF_FS_SUPERWEAPON },
+		{ "SELECTABLE", KINDOF_SELECTABLE },
+		{ "SCORE", KINDOF_SCORE },
+		{ "CAN_ATTACK", KINDOF_CAN_ATTACK },
+		{ "HERO", KINDOF_HERO },
+		{ "TECH_BUILDING", KINDOF_TECH_BUILDING },
+		{ "SUPPLY_SOURCE", KINDOF_SUPPLY_SOURCE },
+		{ "SHRUBBERY", KINDOF_SHRUBBERY },
+		{ "REBUILD_HOLE", KINDOF_REBUILD_HOLE },
+	};
+	for (const auto& e : kTable)
+	{
+		if (u == e.name) { out = e.kind; return true; }
+	}
+	return false;
+}
+
+bool parseKeyDef(const std::string& raw, KeyDefType& out)
+{
+	const std::string u = toUpper(trim(raw));
+	if (u.size() == 1)
+	{
+		char c = u[0];
+		static const KeyDefType kLetters[26] = {
+			KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I, KEY_J, KEY_K, KEY_L, KEY_M,
+			KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R, KEY_S, KEY_T, KEY_U, KEY_V, KEY_W, KEY_X, KEY_Y, KEY_Z
+		};
+		static const KeyDefType kDigits[10] = {
+			KEY_0, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9
+		};
+		if (c >= 'A' && c <= 'Z') { out = kLetters[c - 'A']; return true; }
+		if (c >= '0' && c <= '9') { out = kDigits[c - '0']; return true; }
+	}
+	struct Entry { const char* name; KeyDefType key; };
+	static const Entry kTable[] = {
+		{ "ESC", KEY_ESC }, { "ESCAPE", KEY_ESC },
+		{ "ENTER", KEY_ENTER }, { "RETURN", KEY_ENTER },
+		{ "SPACE", KEY_SPACE }, { "TAB", KEY_TAB },
+		{ "BACKSPACE", KEY_BACKSPACE }, { "DEL", KEY_DEL }, { "DELETE", KEY_DEL },
+		{ "UP", KEY_UP }, { "DOWN", KEY_DOWN }, { "LEFT", KEY_LEFT }, { "RIGHT", KEY_RIGHT },
+		{ "HOME", KEY_HOME }, { "END", KEY_END }, { "PGUP", KEY_PGUP }, { "PGDN", KEY_PGDN },
+		{ "INS", KEY_INS }, { "INSERT", KEY_INS },
+		{ "F1", KEY_F1 }, { "F2", KEY_F2 }, { "F3", KEY_F3 }, { "F4", KEY_F4 },
+		{ "F5", KEY_F5 }, { "F6", KEY_F6 }, { "F7", KEY_F7 }, { "F8", KEY_F8 },
+		{ "F9", KEY_F9 }, { "F10", KEY_F10 }, { "F11", KEY_F11 }, { "F12", KEY_F12 },
+		{ "MINUS", KEY_MINUS }, { "EQUAL", KEY_EQUAL }, { "COMMA", KEY_COMMA },
+		{ "PERIOD", KEY_PERIOD }, { "SLASH", KEY_SLASH }, { "BACKSLASH", KEY_BACKSLASH },
+		{ "LBRACKET", KEY_LBRACKET }, { "RBRACKET", KEY_RBRACKET },
+		{ "SEMICOLON", KEY_SEMICOLON }, { "APOSTROPHE", KEY_APOSTROPHE }, { "TICK", KEY_TICK },
+	};
+	for (const auto& e : kTable)
+	{
+		if (u == e.name) { out = e.key; return true; }
+	}
+	return false;
+}
+
+std::string windowName(GameWindow* w)
+{
+	if (!w) return "";
+	WinInstanceData* inst = w->winGetInstanceData();
+	if (!inst) return "";
+	return inst->m_decoratedNameString.str() ? inst->m_decoratedNameString.str() : "";
+}
+
+GameWindow* findWindowByNameRecursive(GameWindow* head, const std::string& target)
+{
+	for (GameWindow* w = head; w != nullptr; w = w->winGetNext())
+	{
+		if (iequals(windowName(w), target))
+			return w;
+		if (GameWindow* c = findWindowByNameRecursive(w->winGetChild(), target))
+			return c;
+	}
+	return nullptr;
+}
+
+std::set<std::string> listPngFiles(const std::string& dir)
+{
+	std::set<std::string> files;
+	if (dir.empty()) return files;
+	std::string pattern = dir;
+	if (pattern.back() != '\\' && pattern.back() != '/') pattern.push_back('\\');
+	std::string base = pattern;
+	pattern += "*.png";
+	WIN32_FIND_DATAA fd;
+	HANDLE h = ::FindFirstFileA(pattern.c_str(), &fd);
+	if (h != INVALID_HANDLE_VALUE)
+	{
+		do
+		{
+			if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+				files.insert(base + fd.cFileName);
+		} while (::FindNextFileA(h, &fd));
+		::FindClose(h);
+	}
+	return files;
+}
+
+std::string serializeObject(const Object* obj, bool serverMode)
+{
+	std::ostringstream os;
+	const ThingTemplate* tmpl = obj->getTemplate();
+	const Player* owner = obj->getControllingPlayer();
+	const Coord3D* pos = obj->getPosition();
+	const BodyModuleInterface* body = obj->getBodyModule();
+	const ExperienceTracker* xp = obj->getExperienceTracker();
+	const ObjectStatusMaskType st = obj->getStatusBits();
+
+	uint64_t statusLo = 0;
+	for (int b = 0; b < 64 && b < static_cast<int>(OBJECT_STATUS_COUNT); ++b)
+		if (st.test(b)) statusLo |= (1ull << b);
+
+	uint32_t disLo = 0;
+	for (int b = 0; b < 32 && b < static_cast<int>(DISABLED_COUNT); ++b)
+		if (obj->isDisabledByType(static_cast<DisabledType>(b))) disLo |= (1u << b);
+
+	os << "{\"id\":" << static_cast<uint32_t>(obj->getID())
+	   << ",\"template\":" << jsonEscape(tmpl ? tmpl->getName().str() : "")
+	   << ",\"templateId\":" << (tmpl ? static_cast<int>(tmpl->getTemplateID()) : -1)
+	   << ",\"owner\":" << (owner ? static_cast<int>(owner->getPlayerIndex()) : -1);
+
+	if (pos)
+		os << ",\"pos\":{\"x\":" << jsonNum(pos->x) << ",\"y\":" << jsonNum(pos->y) << ",\"z\":" << jsonNum(pos->z) << "}";
+	else
+		os << ",\"pos\":null";
+
+	os << ",\"health\":" << jsonNum(body ? body->getHealth() : 0.0)
+	   << ",\"maxHealth\":" << jsonNum(body ? body->getMaxHealth() : 0.0)
+	   << ",\"damageState\":" << jsonEscape(body ? damageStateName(body->getDamageState()) : "NONE")
+	   << ",\"constructionPercent\":" << jsonNum(obj->getConstructionPercent())
+	   << ",\"statusBits\":" << statusLo
+	   << ",\"statusNames\":[";
+
+	struct StEntry { ObjectStatusTypes bit; const char* name; };
+	static const StEntry kSt[] = {
+		{ OBJECT_STATUS_DESTROYED, "DESTROYED" },
+		{ OBJECT_STATUS_UNDER_CONSTRUCTION, "UNDER_CONSTRUCTION" },
+		{ OBJECT_STATUS_SOLD, "SOLD" },
+		{ OBJECT_STATUS_STEALTHED, "STEALTHED" },
+		{ OBJECT_STATUS_DETECTED, "DETECTED" },
+		{ OBJECT_STATUS_AIRBORNE_TARGET, "AIRBORNE_TARGET" },
+	};
+	bool first = true;
+	for (const auto& e : kSt)
+	{
+		if (st.test(e.bit))
+		{
+			if (!first) os << ',';
+			first = false;
+			os << jsonEscape(e.name);
+		}
+	}
+	os << "],\"disabledBits\":" << disLo << ",\"disabledNames\":[";
+	struct DisEntry { DisabledType bit; const char* name; };
+	static const DisEntry kDis[] = {
+		{ DISABLED_UNDERPOWERED, "DISABLED_UNDERPOWERED" },
+		{ DISABLED_EMP, "DISABLED_EMP" },
+		{ DISABLED_HACKED, "DISABLED_HACKED" },
+		{ DISABLED_HELD, "DISABLED_HELD" },
+		{ DISABLED_SUBDUED, "DISABLED_SUBDUED" },
+		{ DISABLED_UNMANNED, "DISABLED_UNMANNED" },
+	};
+	first = true;
+	for (const auto& e : kDis)
+	{
+		if (obj->isDisabledByType(e.bit))
+		{
+			if (!first) os << ',';
+			first = false;
+			os << jsonEscape(e.name);
+		}
+	}
+	os << "],\"veterancy\":" << (xp ? static_cast<int>(xp->getVeterancyLevel()) : 0)
+	   << ",\"experience\":" << (xp ? static_cast<int>(xp->getCurrentExperience()) : 0);
+
+	// Production queue
+	os << ",\"queue\":[";
+	if (const ProductionUpdateInterface* pu = const_cast<Object*>(obj)->getProductionUpdateInterface())
+	{
+		first = true;
+		for (const ProductionEntry* pe = pu->firstProduction(); pe != nullptr; pe = pu->nextProduction(pe))
+		{
+			if (!first) os << ',';
+			first = false;
+			const bool isUnit = (pe->getProductionType() == PRODUCTION_UNIT);
+			const char* nm = isUnit
+				? (pe->getProductionObject() ? pe->getProductionObject()->getName().str() : "")
+				: (pe->getProductionUpgrade() ? pe->getProductionUpgrade()->getUpgradeName().str() : "");
+			os << "{\"id\":" << static_cast<uint32_t>(pe->getProductionID())
+			   << ",\"kind\":" << (isUnit ? "\"unit\"" : "\"upgrade\"")
+			   << ",\"name\":" << jsonEscape(nm)
+			   << ",\"percent\":" << jsonNum(pe->getPercentComplete())
+			   << ",\"qty\":" << static_cast<int>(pe->getProductionQuantity())
+			   << ",\"remaining\":" << static_cast<int>(pe->getProductionQuantityRemaining()) << "}";
+		}
+	}
+	os << "]";
+
+	// Rally point
+	const Coord3D* rally = nullptr;
+	if (ExitInterface* exit = const_cast<Object*>(obj)->getObjectExitInterface())
+	{
+		rally = serverMode ? exit->getRallyPoint() : exit->displayRally();
+	}
+	if (rally)
+		os << ",\"rallyPoint\":{\"x\":" << jsonNum(rally->x) << ",\"y\":" << jsonNum(rally->y) << ",\"z\":" << jsonNum(rally->z) << "}";
+	else
+		os << ",\"rallyPoint\":null";
+
+	os << "}";
+	return os.str();
+}
+
+} // anonymous namespace
+
+struct TestApi::Impl
+{
+	struct ClientConn
+	{
+		SOCKET sock = INVALID_SOCKET;
+		std::string inBuf;
+		std::string outBuf;
+		bool dead = false;
+	};
+
+	struct ScheduledAction
+	{
+		uint64_t duePump = 0;
+		uint64_t dueWallMs = 0;
+		enum Kind { Mouse, Key } kind = Mouse;
+		unsigned int mouseMsg = 0;
+		unsigned int mouseWParam = 0;
+		int mx = 0;
+		int my = 0;
+		KeyDefType key = KEY_NONE;
+		KeyState keyState = KEY_STATE_NONE;
+	};
+
+	struct PendingWait
+	{
+		SOCKET sock = INVALID_SOCKET;
+		int64_t id = 0;
+		enum Kind { Frames, Until, Screenshot } kind = Frames;
+		uint64_t targetPump = 0;
+		uint64_t deadlineMs = 0;
+		std::string expr;
+		std::string wantPath;
+		std::string scanDir;
+		std::set<std::string> beforeFiles;
+	};
+
+	struct MsgRecord
+	{
+		uint64_t index = 0;
+		uint32_t frame = 0;
+		uint64_t wallMs = 0;
+		uint32_t seq = 0;
+		uint16_t msgType = 0;
+		std::string args;
+	};
+
+	struct TextRecord
+	{
+		uint64_t index = 0;
+		uint32_t frame = 0;
+		uint64_t wallMs = 0;
+		std::string text;
+	};
+
+	struct ServerCmdRecord
+	{
+		uint64_t index = 0;
+		uint32_t frame = 0;
+		uint64_t wallMs = 0;
+		int player = -1;
+		uint16_t msgType = 0;
+		uint32_t seq = 0;
+		bool accepted = false;
+		std::string code;
+		std::string reason;
+	};
+
+	static constexpr size_t MAX_RING = 512;
+
+	bool wsaStarted = false;
+	bool serverMode = false;
+	int port = 0;
+	std::string token;
+	NetServerManager* serverMgr = nullptr;
+	SOCKET listenSock = INVALID_SOCKET;
+	uint64_t pumpCount = 0;
+	uint32_t lastServerOverruns = 0;
+
+	std::vector<ClientConn> clients;
+	std::vector<ScheduledAction> scheduled;
+	std::vector<PendingWait> waits;
+
+	uint64_t nextLocalMsgIdx = 1;
+	uint64_t nextSentCmdIdx = 1;
+	uint64_t nextEvaIdx = 1;
+	uint64_t nextTextIdx = 1;
+	uint64_t nextServerCmdIdx = 1;
+
+	std::deque<MsgRecord> localMsgs;
+	std::deque<MsgRecord> sentCmds;
+	std::deque<TextRecord> evas;
+	std::deque<TextRecord> texts;
+	std::deque<ServerCmdRecord> serverCmds;
+
+	void enqueueReply(SOCKET sock, const std::string& data)
+	{
+		for (auto& c : clients)
+		{
+			if (c.sock == sock && !c.dead)
+			{
+				c.outBuf += data;
+				return;
+			}
+		}
+	}
+
+	bool injectMouse(unsigned int msg, unsigned int wParam, int x, int y)
+	{
+		const long lp = static_cast<long>(MAKELPARAM(x, y));
+		return testApiInjectWin32MouseEvent(msg, wParam, lp, ::timeGetTime());
+	}
+
+	void scheduleMouse(uint64_t duePump, uint64_t dueWall, unsigned int msg, unsigned int wp, int x, int y)
+	{
+		ScheduledAction a;
+		a.duePump = duePump;
+		a.dueWallMs = dueWall;
+		a.kind = ScheduledAction::Mouse;
+		a.mouseMsg = msg;
+		a.mouseWParam = wp;
+		a.mx = x;
+		a.my = y;
+		scheduled.push_back(a);
+	}
+
+	void scheduleKey(uint64_t duePump, KeyDefType k, KeyState st)
+	{
+		ScheduledAction a;
+		a.duePump = duePump;
+		a.dueWallMs = 0;
+		a.kind = ScheduledAction::Key;
+		a.key = k;
+		a.keyState = st;
+		scheduled.push_back(a);
+	}
+
+	struct HitInfo
+	{
+		GameWindow* win = nullptr;
+		std::string name;
+		std::string parent;
+		UnsignedInt flags = 0;
+		bool hidden = false;
+		bool enabled = false;
+		bool noInput = false;
+		bool mouseLocked = false;
+		bool scrolling = false;
+		bool inputEnabled = true;
+		bool shellActive = false;
+		std::string target = "world";
+		std::string grabWindow;
+		std::string mouseCaptor;
+		std::string modalWindow;
+	};
+
+	HitInfo runHitTest(int x, int y) const
+	{
+		HitInfo hi;
+		hi.mouseLocked = (TheTacticalView && TheTacticalView->isMouseLocked()) ? true : false;
+		hi.scrolling = (TheInGameUI && TheInGameUI->isScrolling()) ? true : false;
+		hi.inputEnabled = (!TheInGameUI || TheInGameUI->getInputEnabled()) ? true : false;
+		hi.shellActive = (TheShell && TheShell->isShellActive()) ? true : false;
+
+		if (!TheWindowManager || TheWindowManager->isDummy())
+		{
+			if (!hi.inputEnabled || hi.shellActive) hi.target = "ui";
+			return hi;
+		}
+
+		hi.grabWindow = windowName(TheWindowManager->m_grabWindow);
+		hi.mouseCaptor = windowName(TheWindowManager->m_mouseCaptor);
+		hi.modalWindow = (TheWindowManager->m_modalHead && TheWindowManager->m_modalHead->window)
+			? windowName(TheWindowManager->m_modalHead->window)
+			: "";
+
+		GameWindow* w = nullptr;
+		if (TheWindowManager->m_mouseCaptor)
+			w = TheWindowManager->m_mouseCaptor->winPointInChild(x, y);
+		else if (TheWindowManager->m_modalHead && TheWindowManager->m_modalHead->window)
+			w = TheWindowManager->m_modalHead->window->winPointInChild(x, y);
+		else
+			w = TheWindowManager->getWindowUnderCursor(x, y, TRUE);
+
+		hi.win = w;
+		if (w)
+		{
+			hi.name = windowName(w);
+			hi.parent = windowName(w->winGetParent());
+			hi.flags = w->winGetStatus();
+			hi.hidden = w->winIsHidden() != FALSE;
+			hi.enabled = (hi.flags & WIN_STATUS_ENABLED) != 0;
+			hi.noInput = (hi.flags & WIN_STATUS_NO_INPUT) != 0;
+		}
+
+		const bool blockedByLock = hi.mouseLocked && !hi.scrolling;
+		if (hi.shellActive || !hi.inputEnabled)
+		{
+			hi.target = "ui";
+		}
+		else if (!blockedByLock && w && !hi.hidden && !hi.noInput)
+		{
+			// Check whether the hit window or any ancestor has a non-default input handler.
+			bool handled = false;
+			for (GameWindow* cur = w; cur != nullptr; cur = cur->winGetParent())
+			{
+				GameWinInputFunc fn = cur->winGetInputFunc();
+				if (fn != nullptr && fn != TheWindowManager->getDefaultInput())
+				{
+					handled = true;
+					break;
+				}
+			}
+			hi.target = handled ? "ui" : "world";
+		}
+		return hi;
+	}
+
+	std::string formatHitInfo(const HitInfo& hi, int x, int y) const
+	{
+		std::ostringstream os;
+		os << "{\"x\":" << x << ",\"y\":" << y
+		   << ",\"window\":" << (hi.win ? jsonEscape(hi.name) : "null")
+		   << ",\"parent\":" << (hi.parent.empty() ? "null" : jsonEscape(hi.parent))
+		   << ",\"flags\":" << static_cast<uint32_t>(hi.flags)
+		   << ",\"hidden\":" << (hi.hidden ? "true" : "false")
+		   << ",\"disabled\":" << ((hi.win && !hi.enabled) ? "true" : "false")
+		   << ",\"enabled\":" << (hi.enabled ? "true" : "false")
+		   << ",\"noInput\":" << (hi.noInput ? "true" : "false")
+		   << ",\"mouseLocked\":" << (hi.mouseLocked ? "true" : "false")
+		   << ",\"scrolling\":" << (hi.scrolling ? "true" : "false")
+		   << ",\"inputEnabled\":" << (hi.inputEnabled ? "true" : "false")
+		   << ",\"grabWindow\":" << (hi.grabWindow.empty() ? "null" : jsonEscape(hi.grabWindow))
+		   << ",\"mouseCaptor\":" << (hi.mouseCaptor.empty() ? "null" : jsonEscape(hi.mouseCaptor))
+		   << ",\"modalWindow\":" << (hi.modalWindow.empty() ? "null" : jsonEscape(hi.modalWindow))
+		   << ",\"target\":" << jsonEscape(hi.target) << "}";
+		return os.str();
+	}
+
+	bool doMouseClick(int x, int y, const std::string& button, int holdMs, bool moveFirst, std::string& err)
+	{
+		unsigned int downMsg = WM_LBUTTONDOWN, upMsg = WM_LBUTTONUP, wp = MK_LBUTTON;
+		const std::string b = toUpper(button);
+		if (b == "RIGHT" || b == "R") { downMsg = WM_RBUTTONDOWN; upMsg = WM_RBUTTONUP; wp = MK_RBUTTON; }
+		else if (b == "MIDDLE" || b == "M") { downMsg = WM_MBUTTONDOWN; upMsg = WM_MBUTTONUP; wp = MK_MBUTTON; }
+		else if (b != "LEFT" && b != "L" && !b.empty()) { err = "invalid button: " + button; return false; }
+
+		if (moveFirst && !injectMouse(WM_MOUSEMOVE, 0, x, y))
+		{
+			err = "Win32Mouse unavailable (headless mode)";
+			return false;
+		}
+		if (!injectMouse(downMsg, wp, x, y))
+		{
+			err = "Win32Mouse unavailable (headless mode)";
+			return false;
+		}
+		if (holdMs > 0)
+			scheduleMouse(pumpCount + 1, nowWallMs() + static_cast<uint64_t>(holdMs), upMsg, 0, x, y);
+		else
+			injectMouse(upMsg, 0, x, y);
+		return true;
+	}
+
+	bool evalPredicate(const std::string& rawExpr, std::string& err) const
+	{
+		const std::string e = trim(rawExpr);
+		auto compareNum = [](int64_t lhs, const std::string& op, int64_t rhs) -> bool {
+			if (op == "<=") return lhs <= rhs;
+			if (op == ">=") return lhs >= rhs;
+			if (op == "==") return lhs == rhs;
+			if (op == "!=") return lhs != rhs;
+			if (op == "<") return lhs < rhs;
+			if (op == ">") return lhs > rhs;
+			return false;
+		};
+		auto splitOp = [](const std::string& s, std::string& lhs, std::string& op, std::string& rhs) -> bool {
+			static const char* const ops[] = { "<=", ">=", "==", "!=", "<", ">" };
+			for (const char* o : ops)
+			{
+				size_t pos = s.find(o);
+				if (pos != std::string::npos)
+				{
+					lhs = trim(s.substr(0, pos));
+					op = o;
+					rhs = trim(s.substr(pos + std::strlen(o)));
+					return true;
+				}
+			}
+			return false;
+		};
+
+		if (e.rfind("selectionContains", 0) == 0)
+		{
+			const uint32_t wantId = static_cast<uint32_t>(std::strtoul(trim(e.substr(17)).c_str(), nullptr, 10));
+			if (!TheInGameUI) return false;
+			if (const DrawableList* dl = TheInGameUI->getAllSelectedDrawables())
+			{
+				for (const Drawable* d : *dl)
+				{
+					if (d && d->getObject() && static_cast<uint32_t>(d->getObject()->getID()) == wantId)
+						return true;
+				}
+			}
+			return false;
+		}
+		if (e.rfind("uiHitTestable", 0) == 0)
+		{
+			const std::string rest = trim(e.substr(13));
+			int x = 0, y = 0;
+			if (std::sscanf(rest.c_str(), "%d , %d", &x, &y) != 2 && std::sscanf(rest.c_str(), "%d %d", &x, &y) != 2)
+			{
+				err = "bad uiHitTestable coords";
+				return false;
+			}
+			return runHitTest(x, y).target == "ui";
+		}
+		if (e.rfind("windowOpen", 0) == 0)
+		{
+			const std::string want = trim(e.substr(10));
+			if (!TheWindowManager || TheWindowManager->isDummy()) return false;
+			GameWindow* w = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey(want.c_str()));
+			if (!w) w = findWindowByNameRecursive(TheWindowManager->winGetWindowList(), want);
+			return w && !w->winIsHidden();
+		}
+		if (e.rfind("objectCount", 0) == 0)
+		{
+			size_t lb = e.find('{');
+			size_t rb = (lb != std::string::npos) ? e.find('}', lb) : std::string::npos;
+			std::string tmplFilter;
+			int ownerFilter = -1;
+			std::string tail;
+			if (lb != std::string::npos && rb != std::string::npos)
+			{
+				std::string inner = e.substr(lb + 1, rb - lb - 1);
+				tail = trim(e.substr(rb + 1));
+				std::stringstream ss(inner);
+				std::string tok;
+				while (std::getline(ss, tok, ','))
+				{
+					size_t sep = tok.find('=');
+					if (sep == std::string::npos) sep = tok.find(':');
+					if (sep != std::string::npos)
+					{
+						std::string k = trim(tok.substr(0, sep));
+						std::string v = trim(tok.substr(sep + 1));
+						if (v.size() >= 2 && ((v.front() == '"' && v.back() == '"') || (v.front() == '\'' && v.back() == '\'')))
+							v = v.substr(1, v.size() - 2);
+						if (k == "template") tmplFilter = v;
+						else if (k == "owner") ownerFilter = std::atoi(v.c_str());
+					}
+				}
+			}
+			else
+			{
+				tail = trim(e.substr(11));
+			}
+			std::string dummy, op, rhs;
+			if (!splitOp("x" + tail, dummy, op, rhs))
+			{
+				err = "bad objectCount predicate";
+				return false;
+			}
+			int64_t count = 0;
+			if (TheGameLogic)
+			{
+				for (const Object* obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
+				{
+					if (obj->isDestroyed()) continue;
+					if (ownerFilter >= 0)
+					{
+						const Player* p = obj->getControllingPlayer();
+						if (!p || static_cast<int>(p->getPlayerIndex()) != ownerFilter) continue;
+					}
+					if (!tmplFilter.empty())
+					{
+						const ThingTemplate* t = obj->getTemplate();
+						if (!t || !iequals(t->getName().str(), tmplFilter)) continue;
+					}
+					++count;
+				}
+			}
+			return compareNum(count, op, std::strtoll(rhs.c_str(), nullptr, 10));
+		}
+
+		std::string lhs, op, rhs;
+		if (!splitOp(e, lhs, op, rhs))
+		{
+			err = "unsupported predicate: " + e;
+			return false;
+		}
+		if (lhs == "money")
+		{
+			const Player* lp = ThePlayerList ? ThePlayerList->getLocalPlayer() : nullptr;
+			const int64_t m = (lp && lp->getMoney()) ? static_cast<int64_t>(lp->getMoney()->countMoney()) : 0;
+			return compareNum(m, op, std::strtoll(rhs.c_str(), nullptr, 10));
+		}
+		if (lhs == "appliedFrame")
+			return compareNum(static_cast<int64_t>(currentAppliedFrame()), op, std::strtoll(rhs.c_str(), nullptr, 10));
+		if (lhs == "frame")
+			return compareNum(static_cast<int64_t>(currentLogicFrame()), op, std::strtoll(rhs.c_str(), nullptr, 10));
+		if (lhs == "commandBarContext")
+		{
+			int64_t cid = -1;
+			if (TheControlBar && TheControlBar->m_currentSelectedDrawable && TheControlBar->m_currentSelectedDrawable->getObject())
+				cid = static_cast<int64_t>(TheControlBar->m_currentSelectedDrawable->getObject()->getID());
+			return compareNum(cid, op, std::strtoll(rhs.c_str(), nullptr, 10));
+		}
+		if (lhs == "quitMenuOpen")
+		{
+			const bool want = (rhs == "true" || rhs == "1");
+			const bool got = (TheInGameUI && TheInGameUI->isQuitMenuVisible());
+			return (op == "!=") ? (got != want) : (got == want);
+		}
+		if (lhs == "inGame")
+		{
+			const bool want = (rhs == "true" || rhs == "1");
+			const bool got = (TheGameLogic && TheGameLogic->isInGame());
+			return (op == "!=") ? (got != want) : (got == want);
+		}
+		if (lhs == "connected")
+		{
+			const bool want = (rhs == "true" || rhs == "1");
+			const bool got = (TheNetClient && TheNetClient->isConnected() && TheNetClient->isHandshakeAccepted());
+			return (op == "!=") ? (got != want) : (got == want);
+		}
+		if (lhs == "matchStarted")
+		{
+			const bool want = (rhs == "true" || rhs == "1");
+			bool got = false;
+			if (serverMode)
+			{
+				TestApiServerSummary ss;
+				got = testApiGetServerSummary(serverMgr, ss) ? ss.matchStarted : (TheGameLogic && TheGameLogic->isInGame());
+			}
+			else
+			{
+				got = (TheNetClient && TheNetClient->isMatchStarted() && TheNetClient->isMapLoaded());
+			}
+			return (op == "!=") ? (got != want) : (got == want);
+		}
+		err = "unknown predicate lhs: " + lhs;
+		return false;
+	}
+
+	std::string queryObjects(const JVal& args) const
+	{
+		const bool hasOwner = args.has("owner");
+		const int ownerFilter = args.i32("owner", -1);
+		const bool mineOnly = args.flag("mine", false);
+		const std::string tmplFilter = args.str("template", "");
+		const std::string kindFilter = args.str("kind", "");
+		KindOfType wantKind = KINDOF_INVALID;
+		bool hasKind = false;
+		if (!kindFilter.empty())
+		{
+			if (!parseKindOf(kindFilter, wantKind))
+				return "[]";
+			hasKind = true;
+		}
+		int localIdx = -1;
+		if (mineOnly && ThePlayerList && ThePlayerList->getLocalPlayer())
+			localIdx = static_cast<int>(ThePlayerList->getLocalPlayer()->getPlayerIndex());
+
+		std::ostringstream os;
+		os << "[";
+		bool first = true;
+		if (TheGameLogic)
+		{
+			for (const Object* obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
+			{
+				if (obj->isDestroyed()) continue;
+				const Player* owner = obj->getControllingPlayer();
+				const int oi = owner ? static_cast<int>(owner->getPlayerIndex()) : -1;
+				if (hasOwner && oi != ownerFilter) continue;
+				if (mineOnly && oi != localIdx) continue;
+				if (!tmplFilter.empty())
+				{
+					const ThingTemplate* t = obj->getTemplate();
+					if (!t || !iequals(t->getName().str(), tmplFilter)) continue;
+				}
+				if (hasKind && !obj->isKindOf(wantKind)) continue;
+				if (!first) os << ',';
+				first = false;
+				os << serializeObject(obj, serverMode);
+			}
+		}
+		os << "]";
+		return os.str();
+	}
+
+	void handleRequest(SOCKET sock, const std::string& line)
+	{
+		JVal req;
+		JParser parser{ line.data(), line.data() + line.size() };
+		if (!parser.parse(req) || req.type != JVal::Object)
+		{
+			enqueueReply(sock, buildReply(0, false, "", "invalid JSON"));
+			return;
+		}
+		const int64_t id = req.i64("id", 0);
+		if (!token.empty() && req.str("token") != token)
+		{
+			enqueueReply(sock, buildReply(id, false, "", "unauthorized (invalid or missing token)"));
+			return;
+		}
+		const std::string cmd = req.str("cmd");
+		static const JVal kEmptyObj = []() { JVal v; v.type = JVal::Object; return v; }();
+		const JVal& args = (req.get("args") && req.get("args")->type == JVal::Object) ? *req.get("args") : kEmptyObj;
+
+		if (cmd == "ping")
+		{
+			std::ostringstream os;
+			os << "{\"mode\":" << (serverMode ? "\"server\"" : "\"client\"")
+			   << ",\"pumpCount\":" << pumpCount
+			   << ",\"marker\":" << jsonEscape(kTestApiBuildMarker) << "}";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "quit")
+		{
+			if (TheGameEngine) TheGameEngine->setQuitting(TRUE);
+			enqueueReply(sock, buildReply(id, true, "{\"quitting\":true}"));
+			return;
+		}
+
+		// ---- Synchronisation ----
+		if (cmd == "wait.frames")
+		{
+			int n = args.i32("n", 1);
+			if (n <= 0)
+			{
+				enqueueReply(sock, buildReply(id, true, "{\"waited\":0}"));
+				return;
+			}
+			PendingWait pw;
+			pw.sock = sock;
+			pw.id = id;
+			pw.kind = PendingWait::Frames;
+			pw.targetPump = pumpCount + static_cast<uint64_t>(n);
+			pw.deadlineMs = nowWallMs() + 60000u;
+			waits.push_back(std::move(pw));
+			return;
+		}
+		if (cmd == "wait.until")
+		{
+			const std::string expr = args.str("expr");
+			const int timeoutMs = std::max(1, args.i32("timeoutMs", 15000));
+			std::string perr;
+			if (evalPredicate(expr, perr))
+			{
+				enqueueReply(sock, buildReply(id, true, "{\"matched\":true}"));
+				return;
+			}
+			if (!perr.empty())
+			{
+				enqueueReply(sock, buildReply(id, false, "", perr.c_str()));
+				return;
+			}
+			PendingWait pw;
+			pw.sock = sock;
+			pw.id = id;
+			pw.kind = PendingWait::Until;
+			pw.expr = expr;
+			pw.deadlineMs = nowWallMs() + static_cast<uint64_t>(timeoutMs);
+			waits.push_back(std::move(pw));
+			return;
+		}
+		if (cmd == "capture.png")
+		{
+			if (serverMode || !TheGlobalData || TheGlobalData->m_headless || !TheMessageStream)
+			{
+				enqueueReply(sock, buildReply(id, false, "", "capture.png requires a non-headless client"));
+				return;
+			}
+			PendingWait pw;
+			pw.sock = sock;
+			pw.id = id;
+			pw.kind = PendingWait::Screenshot;
+			pw.wantPath = args.str("path", "");
+			pw.scanDir = TheGlobalData->getPath_UserData().str();
+			pw.beforeFiles = listPngFiles(pw.scanDir);
+			pw.deadlineMs = nowWallMs() + 5000u;
+			TheMessageStream->appendMessage(GameMessage::MSG_META_TAKE_SCREENSHOT_PNG);
+			waits.push_back(std::move(pw));
+			return;
+		}
+
+		// ---- Server commands ----
+		if (cmd == "server.summary")
+		{
+			if (!serverMode) { enqueueReply(sock, buildReply(id, false, "", "not in dedicated server mode")); return; }
+			TestApiServerSummary ss;
+			testApiGetServerSummary(serverMgr, ss);
+			std::ostringstream os;
+			os << "{\"matchStarted\":" << (ss.matchStarted ? "true" : "false")
+			   << ",\"inGame\":" << ((TheGameLogic && TheGameLogic->isInGame()) ? "true" : "false")
+			   << ",\"overruns\":" << lastServerOverruns
+			   << ",\"humanSlotCount\":" << ss.humanSlotCount
+			   << ",\"connectedHumanCount\":" << ss.connectedHumanCount
+			   << ",\"receivedCmds\":" << ss.receivedCmds
+			   << ",\"acceptedCmds\":" << ss.acceptedCmds
+			   << ",\"rejectedCmds\":" << ss.rejectedCmds
+			   << ",\"pausePhase\":" << ss.pausePhase
+			   << ",\"pauseBySlot\":" << ss.pauseBySlot
+			   << ",\"slots\":[";
+			for (size_t i = 0; i < ss.slots.size(); ++i)
+			{
+				const auto& s = ss.slots[i];
+				if (i > 0) os << ',';
+				os << "{\"slotIndex\":" << s.slotIndex
+				   << ",\"playerIndex\":" << s.playerIndex
+				   << ",\"isHuman\":" << (s.isHuman ? "true" : "false")
+				   << ",\"spectator\":" << (s.spectator ? "true" : "false")
+				   << ",\"connected\":" << (s.connected ? "true" : "false")
+				   << ",\"playerName\":" << jsonEscape(s.playerName)
+				   << ",\"snapshotsSent\":" << s.snapshotsSent
+				   << ",\"fullSnapshotsSent\":" << s.fullSnapshotsSent
+				   << ",\"deltaSnapshotsSent\":" << s.deltaSnapshotsSent
+				   << ",\"newestAckedFrame\":" << s.newestAckedFrame
+				   << ",\"totalEventsSent\":" << s.totalEventsSent
+				   << ",\"pausesUsed\":" << s.pausesUsed << "}";
+			}
+			os << "]}";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "server.accepted")
+		{
+			if (!serverMode) { enqueueReply(sock, buildReply(id, false, "", "not in dedicated server mode")); return; }
+			const uint64_t since = static_cast<uint64_t>(std::max<int64_t>(0, args.i64("since", 0)));
+			const size_t limit = static_cast<size_t>(std::max<int64_t>(1, args.i64("limit", 256)));
+			std::ostringstream os;
+			os << "[";
+			size_t emitted = 0;
+			for (const auto& r : serverCmds)
+			{
+				if (r.index <= since) continue;
+				if (emitted > 0) os << ',';
+				os << "{\"index\":" << r.index
+				   << ",\"frame\":" << r.frame
+				   << ",\"wallMs\":" << r.wallMs
+				   << ",\"player\":" << r.player
+				   << ",\"msgType\":" << r.msgType
+				   << ",\"seq\":" << r.seq
+				   << ",\"accepted\":" << (r.accepted ? "true" : "false")
+				   << ",\"code\":" << jsonEscape(r.code)
+				   << ",\"reason\":" << jsonEscape(r.reason) << "}";
+				if (++emitted >= limit) break;
+			}
+			os << "]";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "server.objects")
+		{
+			if (!serverMode) { enqueueReply(sock, buildReply(id, false, "", "not in dedicated server mode")); return; }
+			enqueueReply(sock, buildReply(id, true, queryObjects(args)));
+			return;
+		}
+		if (cmd == "server.dropSlot")
+		{
+			if (!serverMode) { enqueueReply(sock, buildReply(id, false, "", "not in dedicated server mode")); return; }
+			const int slot = args.i32("slot", -1);
+			const std::string reason = args.str("reason", "dropped by test api");
+			const bool dropped = testApiDropServerSlot(serverMgr, slot, reason.c_str());
+			std::ostringstream os;
+			os << "{\"slot\":" << slot << ",\"dropped\":" << (dropped ? "true" : "false") << "}";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+
+		// ---- Shared / Client state queries ----
+		if (cmd == "state.summary")
+		{
+			const Player* lp = ThePlayerList ? ThePlayerList->getLocalPlayer() : nullptr;
+			const auto& applier = ClientSnapshotApplier::instance();
+			const int logicHz = TheFramePacer ? static_cast<int>(TheFramePacer->getActualLogicTimeScaleFps()) : 0;
+			const bool paused = TheGameLogic ? (TheGameLogic->isGamePaused() != FALSE) : false;
+			const bool frozen = TheFramePacer ? (TheFramePacer->isTimeFrozen() || TheFramePacer->isGameHalted()) : false;
+			const bool escOpen = TheInGameUI ? (TheInGameUI->isQuitMenuVisible() != FALSE) : false;
+			const bool inGame = TheGameLogic ? (TheGameLogic->isInGame() != FALSE) : false;
+
+			std::ostringstream os;
+			os << "{\"inGame\":" << (inGame ? "true" : "false")
+			   << ",\"headless\":" << ((TheGlobalData && TheGlobalData->m_headless) ? "true" : "false")
+			   << ",\"clientFrame\":" << (TheGameClient ? static_cast<uint32_t>(TheGameClient->getFrame()) : 0u)
+			   << ",\"renderFrame\":" << jsonNum(applier.renderFrame())
+			   << ",\"logicHz\":" << logicHz
+			   << ",\"delayTicks\":" << jsonNum(applier.lastDelayTicks())
+			   << ",\"fps\":" << jsonNum(applier.lastFps())
+			   << ",\"paused\":" << (paused ? "true" : "false")
+			   << ",\"timeFrozen\":" << (frozen ? "true" : "false")
+			   << ",\"escMenuOpen\":" << (escOpen ? "true" : "false")
+			   << ",\"pendingPlace\":" << ((TheInGameUI && TheInGameUI->getPendingPlaceType()) ? jsonEscape(TheInGameUI->getPendingPlaceType()->getName().str()) : "null")
+			   << ",\"localPlayerIndex\":" << (lp ? static_cast<int>(lp->getPlayerIndex()) : -1)
+			   << ",\"side\":" << (lp ? jsonEscape(lp->getSide().str()) : "null")
+			   << ",\"money\":" << ((lp && lp->getMoney()) ? static_cast<uint32_t>(lp->getMoney()->countMoney()) : 0u)
+			   << ",\"powerProduced\":" << ((lp && lp->getEnergy()) ? static_cast<int>(lp->getEnergy()->getProduction()) : 0)
+			   << ",\"powerConsumed\":" << ((lp && lp->getEnergy()) ? static_cast<int>(lp->getEnergy()->getConsumption()) : 0)
+			   << ",\"rank\":" << (lp ? static_cast<int>(lp->getRankLevel()) : 0)
+			   << ",\"skillPoints\":" << (lp ? static_cast<int>(lp->getSkillPoints()) : 0)
+			   << ",\"sciencePurchasePoints\":" << (lp ? static_cast<int>(lp->getSciencePurchasePoints()) : 0)
+			   << ",\"connected\":" << ((TheNetClient && TheNetClient->isConnected()) ? "true" : "false")
+			   << ",\"handshakeAccepted\":" << ((TheNetClient && TheNetClient->isHandshakeAccepted()) ? "true" : "false")
+			   << ",\"matchStarted\":" << ((TheNetClient && TheNetClient->isMatchStarted()) ? "true" : "false")
+			   << ",\"mapLoaded\":" << ((TheNetClient && TheNetClient->isMapLoaded()) ? "true" : "false")
+			   << ",\"assignedSlot\":" << (TheNetClient ? static_cast<int>(TheNetClient->assignedSlot()) : -1)
+			   << ",\"realPlayerIndex\":" << (TheNetClient ? static_cast<int>(TheNetClient->realPlayerIndex()) : -1)
+			   << ",\"snapsReceived\":" << (TheNetClient ? TheNetClient->snapsReceived() : 0u)
+			   << ",\"hashChecks\":" << (TheNetClient ? TheNetClient->hashChecks() : 0u)
+			   << ",\"hashMismatches\":" << (TheNetClient ? TheNetClient->hashMismatches() : 0u)
+			   << ",\"resyncs\":" << (TheNetClient ? TheNetClient->resyncRequests() : 0u)
+			   << ",\"decodeErrors\":" << (TheNetClient ? TheNetClient->decodeErrors() : 0u)
+			   << ",\"sentCmds\":" << (TheNetClient ? TheNetClient->sentCmdCount() : 0u)
+			   << ",\"rejects\":" << (TheNetClient ? TheNetClient->rejectCount() : 0u)
+			   << ",\"netPausePhase\":" << (TheNetClient ? static_cast<int>(TheNetClient->pauseState().phase) : 0)
+			   << ",\"netPauseBy\":" << (TheNetClient ? jsonEscape(TheNetClient->pauseState().byName) : "null")
+			   << ",\"netPausesLeft\":" << (TheNetClient ? static_cast<int>(TheNetClient->pauseState().pausesLeft) : -1)
+			   << ",\"netPauseNotice\":" << (TheNetClient ? static_cast<int>(TheNetClient->pauseState().notice) : 0)
+			   << ",\"netMatchOutcome\":" << (TheNetClient ? static_cast<int>(TheNetClient->matchResult().outcome) : 0)
+			   << ",\"proxyCount\":" << applier.proxyCount()
+			   << ",\"players\":[";
+			if (ThePlayerList)
+			{
+				bool fp = true;
+				for (Int pi = 0; pi < ThePlayerList->getPlayerCount(); ++pi)
+				{
+					const Player* p = ThePlayerList->getNthPlayer(pi);
+					if (!p || !p->isPlayableSide()) continue;
+					if (!fp) os << ',';
+					fp = false;
+					os << "{\"index\":" << static_cast<int>(p->getPlayerIndex())
+					   << ",\"side\":" << jsonEscape(p->getSide().str())
+					   << ",\"money\":" << (p->getMoney() ? static_cast<uint32_t>(p->getMoney()->countMoney()) : 0u)
+					   << ",\"powerProduced\":" << (p->getEnergy() ? static_cast<int>(p->getEnergy()->getProduction()) : 0)
+					   << ",\"powerConsumed\":" << (p->getEnergy() ? static_cast<int>(p->getEnergy()->getConsumption()) : 0)
+					   << ",\"rank\":" << static_cast<int>(p->getRankLevel())
+					   << ",\"skillPoints\":" << static_cast<int>(p->getSkillPoints()) << "}";
+				}
+			}
+			os << "]}";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "selection.get")
+		{
+			std::ostringstream os;
+			os << "[";
+			bool first = true;
+			if (TheInGameUI)
+			{
+				if (const DrawableList* dl = TheInGameUI->getAllSelectedDrawables())
+				{
+					for (const Drawable* d : *dl)
+					{
+						if (!d) continue;
+						const Object* obj = d->getObject();
+						const ThingTemplate* t = obj ? obj->getTemplate() : d->getTemplate();
+						if (!first) os << ',';
+						first = false;
+						os << "{\"id\":" << (obj ? static_cast<uint32_t>(obj->getID()) : 0u)
+						   << ",\"drawableId\":" << static_cast<uint32_t>(d->getID())
+						   << ",\"template\":" << jsonEscape(t ? t->getName().str() : "") << "}";
+					}
+				}
+			}
+			os << "]";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "objects.list")
+		{
+			enqueueReply(sock, buildReply(id, true, queryObjects(args)));
+			return;
+		}
+		if (cmd == "commandBar.get")
+		{
+			std::ostringstream os;
+			if (!TheControlBar)
+			{
+				enqueueReply(sock, buildReply(id, false, "", "TheControlBar is null"));
+				return;
+			}
+			Object* ctxObj = (TheControlBar->m_currentSelectedDrawable)
+				? TheControlBar->m_currentSelectedDrawable->getObject()
+				: nullptr;
+			GameWindow* cmdParent = TheControlBar->m_contextParent[CP_COMMAND];
+			os << "{\"context\":" << jsonEscape(contextName(TheControlBar->m_currContext))
+			   << ",\"contextObjectId\":" << (ctxObj ? static_cast<int64_t>(ctxObj->getID()) : -1)
+			   << ",\"contextTemplate\":" << ((ctxObj && ctxObj->getTemplate()) ? jsonEscape(ctxObj->getTemplate()->getName().str()) : "null")
+			   << ",\"uiDirty\":" << (TheControlBar->m_UIDirty ? "true" : "false")
+			   << ",\"commandParentHidden\":" << ((!cmdParent || cmdParent->winIsHidden()) ? "true" : "false")
+			   << ",\"buttons\":[";
+			bool first = true;
+			for (int i = 0; i < MAX_COMMANDS_PER_SET; ++i)
+			{
+				GameWindow* bw = TheControlBar->m_commandWindows[i];
+				if (!bw) continue;
+				const CommandButton* cb = static_cast<const CommandButton*>(GadgetButtonGetData(bw));
+				if (!cb && bw->winIsHidden()) continue;
+				Int sx = 0, sy = 0, sw = 0, sh = 0;
+				bw->winGetScreenPosition(&sx, &sy);
+				bw->winGetSize(&sw, &sh);
+				const int cx = sx + sw / 2;
+				const int cy = sy + sh / 2;
+				const UnsignedInt st = bw->winGetStatus();
+				const bool hidden = (bw->winIsHidden() != FALSE) || (!cmdParent || cmdParent->winIsHidden() != FALSE);
+				const bool enabled = (st & WIN_STATUS_ENABLED) != 0;
+				const HitInfo hi = runHitTest(cx, cy);
+				const bool isHitTestable = !hidden && (hi.win == bw) && (hi.target == "ui");
+				CommandAvailability avail = COMMAND_HIDDEN;
+				if (cb && ctxObj)
+					avail = TheControlBar->getCommandAvailability(cb, ctxObj, bw, nullptr, TRUE);
+
+				if (!first) os << ',';
+				first = false;
+				os << "{\"index\":" << i
+				   << ",\"window\":" << jsonEscape(windowName(bw))
+				   << ",\"commandButton\":" << (cb ? jsonEscape(cb->getName().str()) : "null")
+				   << ",\"rect\":{\"x\":" << sx << ",\"y\":" << sy << ",\"w\":" << sw << ",\"h\":" << sh << "}"
+				   << ",\"center\":{\"x\":" << cx << ",\"y\":" << cy << "}"
+				   << ",\"enabled\":" << (enabled ? "true" : "false")
+				   << ",\"hidden\":" << (hidden ? "true" : "false")
+				   << ",\"notReady\":" << ((st & WIN_STATUS_NOT_READY) != 0 ? "true" : "false")
+				   << ",\"availability\":" << jsonEscape(availabilityName(avail))
+				   << ",\"hitWindow\":" << (hi.win ? jsonEscape(hi.name) : "null")
+				   << ",\"hitTarget\":" << jsonEscape(hi.target)
+				   << ",\"isHitTestable\":" << (isHitTestable ? "true" : "false") << "}";
+			}
+			os << "]}";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "ui.hitTest")
+		{
+			const int x = args.i32("x", 0);
+			const int y = args.i32("y", 0);
+			const HitInfo hi = runHitTest(x, y);
+			enqueueReply(sock, buildReply(id, true, formatHitInfo(hi, x, y)));
+			return;
+		}
+		if (cmd == "ui.windows")
+		{
+			std::ostringstream os;
+			os << "{\"quitMenuOpen\":" << ((TheInGameUI && TheInGameUI->isQuitMenuVisible()) ? "true" : "false")
+			   << ",\"windows\":[";
+			bool first = true;
+			if (TheWindowManager && !TheWindowManager->isDummy())
+			{
+				for (GameWindow* w = TheWindowManager->winGetWindowList(); w != nullptr; w = w->winGetNext())
+				{
+					if (w->winIsHidden()) continue;
+					Int sx = 0, sy = 0, sw = 0, sh = 0;
+					w->winGetScreenPosition(&sx, &sy);
+					w->winGetSize(&sw, &sh);
+					if (!first) os << ',';
+					first = false;
+					os << "{\"name\":" << jsonEscape(windowName(w))
+					   << ",\"flags\":" << static_cast<uint32_t>(w->winGetStatus())
+					   << ",\"rect\":{\"x\":" << sx << ",\"y\":" << sy << ",\"w\":" << sw << ",\"h\":" << sh << "}}";
+				}
+			}
+			os << "]}";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "messages.recent")
+		{
+			const uint64_t since = static_cast<uint64_t>(std::max<int64_t>(0, args.i64("since", 0)));
+			const size_t limit = static_cast<size_t>(std::max<int64_t>(1, args.i64("limit", 128)));
+			std::ostringstream os;
+			os << "{\"emitted\":[";
+			size_t n = 0;
+			for (const auto& r : localMsgs)
+			{
+				if (r.index <= since) continue;
+				if (n > 0) os << ',';
+				os << "{\"index\":" << r.index << ",\"frame\":" << r.frame << ",\"wallMs\":" << r.wallMs
+				   << ",\"msgType\":" << r.msgType << ",\"args\":" << jsonEscape(r.args) << "}";
+				if (++n >= limit) break;
+			}
+			os << "],\"sent\":[";
+			n = 0;
+			for (const auto& r : sentCmds)
+			{
+				if (r.index <= since) continue;
+				if (n > 0) os << ',';
+				os << "{\"index\":" << r.index << ",\"frame\":" << r.frame << ",\"wallMs\":" << r.wallMs
+				   << ",\"seq\":" << r.seq << ",\"msgType\":" << r.msgType << ",\"args\":" << jsonEscape(r.args) << "}";
+				if (++n >= limit) break;
+			}
+			os << "]}";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "render.stats")
+		{
+			Display::RenderPresentStats rs{};
+			if (TheDisplay) TheDisplay->getRenderPresentStats(rs);
+			char d3dPath[MAX_PATH] = {};
+			if (HMODULE hm = ::GetModuleHandleA("d3d8.dll"))
+				::GetModuleFileNameA(hm, d3dPath, MAX_PATH);
+			const std::string d3dStr(d3dPath);
+			const std::string d3dUp = toUpper(d3dStr);
+			const bool thirdParty = !d3dStr.empty() && d3dUp.find("\\WINDOWS\\") == std::string::npos;
+			char coopHex[16];
+			std::snprintf(coopHex, sizeof(coopHex), "0x%08lX", static_cast<unsigned long>(rs.lastCoopLevel));
+
+			std::ostringstream os;
+			os << "{\"presented\":" << static_cast<uint32_t>(rs.presentedFrames)
+			   << ",\"lastPresentWallMs\":" << rs.lastPresentWallMs
+			   << ",\"beginRenderFailures\":" << static_cast<uint32_t>(rs.beginRenderFailures)
+			   << ",\"devicePresent\":" << (rs.devicePresent ? "true" : "false")
+			   << ",\"deviceLost\":" << (rs.deviceLost ? "true" : "false")
+			   << ",\"couldRender\":" << (rs.couldRender ? "true" : "false")
+			   << ",\"coopLevel\":" << jsonEscape(coopHex)
+			   << ",\"minimized\":" << (rs.minimized ? "true" : "false")
+			   << ",\"width\":" << rs.width
+			   << ",\"height\":" << rs.height
+			   << ",\"d3d8Module\":" << (d3dStr.empty() ? "null" : jsonEscape(d3dStr))
+			   << ",\"thirdPartyD3d8\":" << (thirdParty ? "true" : "false") << "}";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "eva.recent" || cmd == "text.recent")
+		{
+			const uint64_t since = static_cast<uint64_t>(std::max<int64_t>(0, args.i64("since", 0)));
+			const size_t limit = static_cast<size_t>(std::max<int64_t>(1, args.i64("limit", 128)));
+			const auto& ring = (cmd == "eva.recent") ? evas : texts;
+			std::ostringstream os;
+			os << "[";
+			size_t n = 0;
+			for (const auto& r : ring)
+			{
+				if (r.index <= since) continue;
+				if (n > 0) os << ',';
+				os << "{\"index\":" << r.index << ",\"frame\":" << r.frame << ",\"wallMs\":" << r.wallMs
+				   << ",\"text\":" << jsonEscape(r.text) << "}";
+				if (++n >= limit) break;
+			}
+			os << "]";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+
+		// ---- Input injection ----
+		if (cmd == "mouse.move")
+		{
+			const int x = args.i32("x", 0);
+			const int y = args.i32("y", 0);
+			if (!injectMouse(WM_MOUSEMOVE, 0, x, y))
+			{
+				enqueueReply(sock, buildReply(id, false, "", "Win32Mouse unavailable (headless mode)"));
+				return;
+			}
+			std::ostringstream os;
+			os << "{\"x\":" << x << ",\"y\":" << y << "}";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "mouse.click")
+		{
+			const int x = args.i32("x", 0);
+			const int y = args.i32("y", 0);
+			const std::string button = args.str("button", "left");
+			const int holdMs = args.i32("holdMs", 0);
+			const bool moveFirst = args.flag("moveFirst", true);
+			std::string err;
+			if (!doMouseClick(x, y, button, holdMs, moveFirst, err))
+			{
+				enqueueReply(sock, buildReply(id, false, "", err.c_str()));
+				return;
+			}
+			std::ostringstream os;
+			os << "{\"x\":" << x << ",\"y\":" << y << ",\"button\":" << jsonEscape(button) << "}";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "mouse.drag")
+		{
+			const int x1 = args.i32("x1", 0), y1 = args.i32("y1", 0);
+			const int x2 = args.i32("x2", 0), y2 = args.i32("y2", 0);
+			const std::string button = args.str("button", "left");
+			unsigned int downMsg = WM_LBUTTONDOWN, upMsg = WM_LBUTTONUP, wp = MK_LBUTTON;
+			if (toUpper(button) == "RIGHT") { downMsg = WM_RBUTTONDOWN; upMsg = WM_RBUTTONUP; wp = MK_RBUTTON; }
+			if (!injectMouse(WM_MOUSEMOVE, 0, x1, y1) || !injectMouse(downMsg, wp, x1, y1))
+			{
+				enqueueReply(sock, buildReply(id, false, "", "Win32Mouse unavailable (headless mode)"));
+				return;
+			}
+			scheduleMouse(pumpCount + 1, 0, WM_MOUSEMOVE, wp, (x1 + x2) / 2, (y1 + y2) / 2);
+			scheduleMouse(pumpCount + 2, 0, WM_MOUSEMOVE, wp, x2, y2);
+			scheduleMouse(pumpCount + 2, 0, upMsg, 0, x2, y2);
+			enqueueReply(sock, buildReply(id, true, "{\"dragging\":true}"));
+			return;
+		}
+		if (cmd == "key.press")
+		{
+			if (!TheKeyboard)
+			{
+				enqueueReply(sock, buildReply(id, false, "", "TheKeyboard unavailable (headless mode)"));
+				return;
+			}
+			const std::string spec = args.str("key");
+			std::vector<std::string> parts;
+			std::stringstream ss(spec);
+			std::string tok;
+			while (std::getline(ss, tok, '+')) parts.push_back(toUpper(trim(tok)));
+			if (parts.empty())
+			{
+				enqueueReply(sock, buildReply(id, false, "", "empty key"));
+				return;
+			}
+			std::vector<KeyDefType> mods;
+			for (size_t i = 0; i + 1 < parts.size(); ++i)
+			{
+				if (parts[i] == "CTRL" || parts[i] == "CONTROL") mods.push_back(KEY_LCTRL);
+				else if (parts[i] == "SHIFT") mods.push_back(KEY_LSHIFT);
+				else if (parts[i] == "ALT") mods.push_back(KEY_LALT);
+				else
+				{
+					enqueueReply(sock, buildReply(id, false, "", ("unknown modifier: " + parts[i]).c_str()));
+					return;
+				}
+			}
+			KeyDefType mainKey = KEY_NONE;
+			if (!parseKeyDef(parts.back(), mainKey))
+			{
+				enqueueReply(sock, buildReply(id, false, "", ("unknown key: " + parts.back()).c_str()));
+				return;
+			}
+			for (KeyDefType m : mods) TheKeyboard->enqueueTestKey(m, KEY_STATE_DOWN);
+			TheKeyboard->enqueueTestKey(mainKey, KEY_STATE_DOWN);
+			scheduleKey(pumpCount + 1, mainKey, KEY_STATE_UP);
+			for (auto it = mods.rbegin(); it != mods.rend(); ++it) scheduleKey(pumpCount + 1, *it, KEY_STATE_UP);
+			std::ostringstream os;
+			os << "{\"key\":" << jsonEscape(spec) << ",\"code\":" << static_cast<int>(mainKey) << "}";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "ui.click")
+		{
+			if (!TheWindowManager || TheWindowManager->isDummy())
+			{
+				enqueueReply(sock, buildReply(id, false, "", "GameWindowManager unavailable (headless mode)"));
+				return;
+			}
+			const std::string wantWin = args.str("window");
+			const std::string wantCb = args.str("commandButton");
+			GameWindow* target = nullptr;
+			if (!wantCb.empty() && TheControlBar)
+			{
+				for (int i = 0; i < MAX_COMMANDS_PER_SET; ++i)
+				{
+					GameWindow* bw = TheControlBar->m_commandWindows[i];
+					if (!bw || bw->winIsHidden()) continue;
+					const CommandButton* cb = static_cast<const CommandButton*>(GadgetButtonGetData(bw));
+					if (cb && iequals(cb->getName().str(), wantCb))
+					{
+						target = bw;
+						break;
+					}
+				}
+			}
+			else if (!wantWin.empty())
+			{
+				target = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey(wantWin.c_str()));
+				if (!target) target = findWindowByNameRecursive(TheWindowManager->winGetWindowList(), wantWin);
+			}
+			if (!target)
+			{
+				enqueueReply(sock, buildReply(id, false, "", "UI window/commandButton not found"));
+				return;
+			}
+			Int sx = 0, sy = 0, sw = 0, sh = 0;
+			target->winGetScreenPosition(&sx, &sy);
+			target->winGetSize(&sw, &sh);
+			const int cx = sx + sw / 2;
+			const int cy = sy + sh / 2;
+			const HitInfo hi = runHitTest(cx, cy);
+			std::string err;
+			if (!doMouseClick(cx, cy, args.str("button", "left"), args.i32("holdMs", 0), true, err))
+			{
+				enqueueReply(sock, buildReply(id, false, "", err.c_str()));
+				return;
+			}
+			std::ostringstream os;
+			os << "{\"window\":" << jsonEscape(windowName(target))
+			   << ",\"x\":" << cx << ",\"y\":" << cy
+			   << ",\"hitTest\":" << formatHitInfo(hi, cx, cy) << "}";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "camera.lookAt")
+		{
+			if (!TheTacticalView)
+			{
+				enqueueReply(sock, buildReply(id, false, "", "TheTacticalView is null"));
+				return;
+			}
+			Coord3D pos{ 0.0f, 0.0f, 0.0f };
+			if (args.has("objectId"))
+			{
+				const uint32_t oid = static_cast<uint32_t>(args.i64("objectId", 0));
+				const Object* obj = TheGameLogic ? TheGameLogic->findObjectByID(static_cast<ObjectID>(oid)) : nullptr;
+				if (!obj || !obj->getPosition())
+				{
+					enqueueReply(sock, buildReply(id, false, "", "objectId not found"));
+					return;
+				}
+				pos = *obj->getPosition();
+			}
+			else
+			{
+				pos.x = static_cast<Real>(args.num("x", 0.0));
+				pos.y = static_cast<Real>(args.num("y", 0.0));
+				pos.z = static_cast<Real>(args.num("z", 0.0));
+			}
+			TheTacticalView->lookAt(&pos);
+			std::ostringstream os;
+			os << "{\"x\":" << jsonNum(pos.x) << ",\"y\":" << jsonNum(pos.y) << ",\"z\":" << jsonNum(pos.z) << "}";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "world.click")
+		{
+			if (!TheTacticalView)
+			{
+				enqueueReply(sock, buildReply(id, false, "", "TheTacticalView is null"));
+				return;
+			}
+			Coord3D world{ 0.0f, 0.0f, 0.0f };
+			if (args.has("objectId"))
+			{
+				const uint32_t oid = static_cast<uint32_t>(args.i64("objectId", 0));
+				const Object* obj = TheGameLogic ? TheGameLogic->findObjectByID(static_cast<ObjectID>(oid)) : nullptr;
+				if (!obj || !obj->getPosition())
+				{
+					enqueueReply(sock, buildReply(id, false, "", "objectId not found"));
+					return;
+				}
+				world = *obj->getPosition();
+			}
+			else
+			{
+				world.x = static_cast<Real>(args.num("x", 0.0));
+				world.y = static_cast<Real>(args.num("y", 0.0));
+				world.z = static_cast<Real>(args.num("z", 0.0));
+			}
+			if (args.flag("lookAt", false))
+				TheTacticalView->lookAt(&world);
+
+			ICoord2D screen{ 0, 0 };
+			const View::WorldToScreenReturn wts = TheTacticalView->worldToScreenTriReturn(&world, &screen);
+			if (wts != View::WTS_INSIDE_FRUSTUM)
+			{
+				std::ostringstream os;
+				os << "world point outside view frustum (screen=" << screen.x << "," << screen.y << ")";
+				enqueueReply(sock, buildReply(id, false, "", os.str().c_str()));
+				return;
+			}
+			const HitInfo hi = runHitTest(screen.x, screen.y);
+			std::string err;
+			if (!doMouseClick(screen.x, screen.y, args.str("button", "left"), args.i32("holdMs", 0), true, err))
+			{
+				enqueueReply(sock, buildReply(id, false, "", err.c_str()));
+				return;
+			}
+			std::ostringstream os;
+			os << "{\"world\":{\"x\":" << jsonNum(world.x) << ",\"y\":" << jsonNum(world.y) << ",\"z\":" << jsonNum(world.z) << "}"
+			   << ",\"screen\":{\"x\":" << screen.x << ",\"y\":" << screen.y << "}"
+			   << ",\"hitTest\":" << formatHitInfo(hi, screen.x, screen.y) << "}";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+
+		enqueueReply(sock, buildReply(id, false, "", ("unknown command: " + cmd).c_str()));
+	}
+};
+
+TestApi& TestApi::instance()
+{
+	static TestApi s_inst;
+	return s_inst;
+}
+
+TestApi::TestApi() : m_impl(std::make_unique<Impl>()) {}
+
+TestApi::~TestApi()
+{
+	stop();
+}
+
+bool TestApi::start(int port, const char* token, bool serverMode, NetServerManager* serverMgr)
+{
+	stop();
+	if (port < 1 || port > 65535)
+		return false;
+
+	WSADATA wsa{};
+	if (::WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+		return false;
+	m_impl->wsaStarted = true;
+
+	SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (s == INVALID_SOCKET)
+	{
+		stop();
+		return false;
+	}
+
+	int yes = 1;
+	::setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
+
+	sockaddr_in addr{};
+	addr.sin_family = AF_INET;
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); // Strictly 127.0.0.1 only!
+	addr.sin_port = htons(static_cast<unsigned short>(port));
+	if (::bind(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR ||
+		::listen(s, 8) == SOCKET_ERROR)
+	{
+		::closesocket(s);
+		stop();
+		return false;
+	}
+
+	u_long nb = 1;
+	::ioctlsocket(s, FIONBIO, &nb);
+
+	m_impl->listenSock = s;
+	m_impl->port = port;
+	m_impl->token = token ? token : "";
+	m_impl->serverMode = serverMode;
+	m_impl->serverMgr = serverMgr;
+	m_impl->pumpCount = 0;
+	m_active = true;
+
+	std::printf("[TestApi] Listening on 127.0.0.1:%d (mode=%s, token=%s, %s)\n",
+		port, serverMode ? "server" : "client", m_impl->token.empty() ? "none" : "set", kTestApiBuildMarker);
+	std::fflush(stdout);
+	return true;
+}
+
+void TestApi::stop()
+{
+	if (!m_impl)
+		return;
+	m_active = false;
+	for (auto& c : m_impl->clients)
+	{
+		if (c.sock != INVALID_SOCKET)
+			::closesocket(c.sock);
+	}
+	m_impl->clients.clear();
+	m_impl->scheduled.clear();
+	m_impl->waits.clear();
+	if (m_impl->listenSock != INVALID_SOCKET)
+	{
+		::closesocket(m_impl->listenSock);
+		m_impl->listenSock = INVALID_SOCKET;
+	}
+	m_impl->serverMgr = nullptr;
+	if (m_impl->wsaStarted)
+	{
+		::WSACleanup();
+		m_impl->wsaStarted = false;
+	}
+}
+
+void TestApi::pump(uint32_t serverOverruns)
+{
+	if (!m_active || !m_impl)
+		return;
+
+	Impl& d = *m_impl;
+	++d.pumpCount;
+	d.lastServerOverruns = serverOverruns;
+	const uint64_t now = nowWallMs();
+
+	// 1. Accept any incoming loopback clients.
+	for (;;)
+	{
+		SOCKET cs = ::accept(d.listenSock, nullptr, nullptr);
+		if (cs == INVALID_SOCKET)
+			break;
+		u_long nb = 1;
+		::ioctlsocket(cs, FIONBIO, &nb);
+		int nodelay = 1;
+		::setsockopt(cs, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+		Impl::ClientConn cc;
+		cc.sock = cs;
+		d.clients.push_back(std::move(cc));
+	}
+
+	// 2. Drain scheduled multi-frame input events due on this pump.
+	for (auto it = d.scheduled.begin(); it != d.scheduled.end(); )
+	{
+		if (d.pumpCount >= it->duePump && now >= it->dueWallMs)
+		{
+			if (it->kind == Impl::ScheduledAction::Mouse)
+				d.injectMouse(it->mouseMsg, it->mouseWParam, it->mx, it->my);
+			else if (it->kind == Impl::ScheduledAction::Key && TheKeyboard)
+				TheKeyboard->enqueueTestKey(it->key, it->keyState);
+			it = d.scheduled.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
+
+	// 3. Evaluate pending waits (wait.frames / wait.until / capture.png).
+	for (auto it = d.waits.begin(); it != d.waits.end(); )
+	{
+		bool done = false;
+		if (it->kind == Impl::PendingWait::Frames)
+		{
+			if (d.pumpCount >= it->targetPump)
+			{
+				d.enqueueReply(it->sock, buildReply(it->id, true, "{\"waited\":true}"));
+				done = true;
+			}
+		}
+		else if (it->kind == Impl::PendingWait::Until)
+		{
+			std::string perr;
+			if (d.evalPredicate(it->expr, perr))
+			{
+				d.enqueueReply(it->sock, buildReply(it->id, true, "{\"matched\":true}"));
+				done = true;
+			}
+			else if (!perr.empty())
+			{
+				d.enqueueReply(it->sock, buildReply(it->id, false, "", perr.c_str()));
+				done = true;
+			}
+		}
+		else if (it->kind == Impl::PendingWait::Screenshot)
+		{
+			auto after = listPngFiles(it->scanDir);
+			std::string created;
+			for (const auto& f : after)
+			{
+				if (it->beforeFiles.find(f) == it->beforeFiles.end())
+				{
+					created = f;
+					break;
+				}
+			}
+			if (!created.empty())
+			{
+				std::string finalPath = created;
+				if (!it->wantPath.empty() && ::CopyFileA(created.c_str(), it->wantPath.c_str(), FALSE))
+					finalPath = it->wantPath;
+				std::ostringstream os;
+				os << "{\"path\":" << jsonEscape(finalPath) << ",\"sourcePath\":" << jsonEscape(created) << "}";
+				d.enqueueReply(it->sock, buildReply(it->id, true, os.str()));
+				done = true;
+			}
+		}
+
+		if (!done && now >= it->deadlineMs)
+		{
+			d.enqueueReply(it->sock, buildReply(it->id, false, "", "wait timed out"));
+			done = true;
+		}
+
+		if (done)
+			it = d.waits.erase(it);
+		else
+			++it;
+	}
+
+	// 4. Read and dispatch NDJSON lines from clients.
+	char buf[4096];
+	for (auto& c : d.clients)
+	{
+		if (c.dead) continue;
+		for (;;)
+		{
+			const int got = ::recv(c.sock, buf, sizeof(buf), 0);
+			if (got > 0)
+			{
+				c.inBuf.append(buf, static_cast<size_t>(got));
+				if (c.inBuf.size() > 1024u * 1024u)
+				{
+					c.dead = true;
+					break;
+				}
+			}
+			else if (got == 0)
+			{
+				c.dead = true;
+				break;
+			}
+			else
+			{
+				if (::WSAGetLastError() != WSAEWOULDBLOCK)
+					c.dead = true;
+				break;
+			}
+		}
+		size_t nl;
+		while (!c.dead && (nl = c.inBuf.find('\n')) != std::string::npos)
+		{
+			std::string line = c.inBuf.substr(0, nl);
+			c.inBuf.erase(0, nl + 1);
+			if (!trim(line).empty())
+				d.handleRequest(c.sock, line);
+		}
+	}
+
+	// 5. Flush outgoing buffers and reap closed sockets.
+	for (auto it = d.clients.begin(); it != d.clients.end(); )
+	{
+		while (!it->dead && !it->outBuf.empty())
+		{
+			const int sent = ::send(it->sock, it->outBuf.data(), static_cast<int>(it->outBuf.size()), 0);
+			if (sent > 0)
+			{
+				it->outBuf.erase(0, static_cast<size_t>(sent));
+			}
+			else
+			{
+				if (::WSAGetLastError() != WSAEWOULDBLOCK)
+					it->dead = true;
+				break;
+			}
+		}
+		if (it->dead)
+		{
+			const SOCKET deadSock = it->sock;
+			::closesocket(deadSock);
+			d.waits.erase(std::remove_if(d.waits.begin(), d.waits.end(),
+				[deadSock](const Impl::PendingWait& pw) { return pw.sock == deadSock; }), d.waits.end());
+			it = d.clients.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
+}
+
+void TestApi::recordLocalMessage(uint32_t frame, uint16_t msgType, const std::string& argsSummary)
+{
+	if (!m_active || !m_impl) return;
+	if (m_impl->localMsgs.size() >= Impl::MAX_RING) m_impl->localMsgs.pop_front();
+	m_impl->localMsgs.push_back({ m_impl->nextLocalMsgIdx++, frame, nowWallMs(), 0u, msgType, argsSummary });
+}
+
+void TestApi::recordSentCmd(uint32_t frame, uint32_t seq, uint16_t msgType, const std::string& argsSummary)
+{
+	if (!m_active || !m_impl) return;
+	if (m_impl->sentCmds.size() >= Impl::MAX_RING) m_impl->sentCmds.pop_front();
+	m_impl->sentCmds.push_back({ m_impl->nextSentCmdIdx++, frame, nowWallMs(), seq, msgType, argsSummary });
+}
+
+void TestApi::recordEva(uint32_t frame, const char* name)
+{
+	if (!m_active || !m_impl || !name || !name[0]) return;
+	if (m_impl->evas.size() >= Impl::MAX_RING) m_impl->evas.pop_front();
+	m_impl->evas.push_back({ m_impl->nextEvaIdx++, frame, nowWallMs(), name });
+}
+
+void TestApi::recordText(uint32_t frame, const char* text)
+{
+	if (!m_active || !m_impl || !text || !text[0]) return;
+	if (m_impl->texts.size() >= Impl::MAX_RING) m_impl->texts.pop_front();
+	m_impl->texts.push_back({ m_impl->nextTextIdx++, frame, nowWallMs(), text });
+}
+
+void TestApi::recordServerCmd(uint32_t frame, int player, uint16_t msgType, uint32_t seq, bool accepted, const char* code, const char* reason)
+{
+	if (!m_active || !m_impl) return;
+	if (m_impl->serverCmds.size() >= Impl::MAX_RING) m_impl->serverCmds.pop_front();
+	m_impl->serverCmds.push_back({
+		m_impl->nextServerCmdIdx++, frame, nowWallMs(), player, msgType, seq, accepted,
+		code ? code : "", reason ? reason : ""
+	});
+}
+
+} // namespace Net
+
+#endif // RTS_HAS_NETCODE && RTS_TEST_API

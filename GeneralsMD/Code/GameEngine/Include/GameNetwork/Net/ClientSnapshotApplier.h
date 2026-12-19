@@ -1,0 +1,122 @@
+/*
+**	Command & Conquer Generals Zero Hour(tm)
+**	Copyright 2025 TheSuperHackers
+**	
+**	This program is free software: you can redistribute it and/or modify
+**	it under the terms of the GNU General Public License as published by
+**	the Free Software Foundation, either version 3 of the License, or
+**	(at your option) any later version.
+**	
+**	This program is distributed in the hope that it will be useful,
+**	but WITHOUT ANY WARRANTY; without even the implied warranty of
+**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**	GNU General Public License for more details.
+**	
+**	You should have received a copy of the GNU General Public License
+**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+#pragma once
+
+// TheSuperHackers @feature S5-02 ClientSnapshotApplier: creates/updates/removes proxy Objects from NetClient snapshots.
+
+#include "GameNetwork/Net/SnapshotCodec.h"
+#include "GameNetwork/Net/PresentationTrack.h"
+
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
+
+class Object;
+
+namespace Net
+{
+
+class NetClient;
+
+class ClientSnapshotApplier
+{
+public:
+	ClientSnapshotApplier() = default;
+	~ClientSnapshotApplier() = default;
+
+	void reset();
+	// Negative for non-proxies: caller must use the native inventory instead.
+	int passengers(uint32_t parent, void (*visit)(Object*,void*) = nullptr, void* data = nullptr) const;
+	bool isProxy(uint32_t id) const;
+	bool isDisplayContained(const Object* obj) const;
+	Object* displayContainerOf(const Object* obj) const;
+	Object* topDisplayContainerOf(Object* obj) const;
+
+	// Apply the latest snapshot held by client if newer than the last applied sequence.
+	void applyIfNeeded(const NetClient& client);
+	bool runLifecycleRegression();
+	static ClientSnapshotApplier& instance();
+	double renderFrame() const { return m_renderFrame; }
+	bool flashVisible(uint32_t id, int slot) const;
+	bool flashBarrelVisible(uint32_t id, int slot, int barrelIdx, int barrelCount) const;
+	bool renderConstruction(uint32_t id, float& percent) const;
+	bool eventOrigin(uint32_t id, uint32_t tick, RenderPose& pose) const;
+	bool renderJoint(uint32_t id, int slot, float& yaw, float& pitch) const;
+	bool renderPose(uint32_t id, RenderPose& pose, RenderPose& rate) const;
+
+	size_t proxyCount() const { return m_proxies.size(); }
+	size_t ghostCount() const;
+	float lastFps() const { return m_lastFps; }
+	double lastDelayTicks() const { return m_lastDelayTicks; }
+
+private:
+	// High reserved ObjectID range so client-only objects never collide with server ObjectIDs.
+	static constexpr uint32_t CLIENT_LOCAL_ID_BASE = 0x40000000u;
+
+	struct ProxyRecord
+	{
+		uint32_t objectID = 0;
+		uint16_t templateID = 0;
+		uint8_t  ownerPlayerIndex = 0;
+		bool     isGhost = false;
+		bool     hiddenByContainer = false;
+		uint32_t containedBy = 0;
+		int32_t  lastPosX = 0;
+		int32_t  lastPosY = 0;
+		int32_t  lastPosZ = 0;
+		PresentationTrack track;
+		FlashPulses flashes;
+		uint32_t displayedSample = 0;
+		bool hasDisplayedSample = false;
+		int      visionSpiedPlayer = -1;
+		bool     wasUnderConstruction = false;
+		uint16_t lastShroudClearingRange = 0;
+	};
+
+	Object* createProxy(const NetObjectState& state);
+	void updatePresentationStates();
+	void applyObjects(const std::vector<NetObjectState>& objs, uint32_t tick, int viewer);
+	void applyObjectState(Object* obj, ProxyRecord& rec, const NetObjectState& state, bool isNew, int viewer);
+	void applyPlayerState(const NetClient& client, const NetPlayerState& ps);
+	void logPeriodicStats(const NetClient& client, uint32_t serverFrame) const;
+	// TheSuperHackers @fix CTO 12/12/2026 Server sends startPos=-1, so the "Player_N_Start" camera waypoint
+	// is never found and the client renders an off-map view (black screen). Point the camera at the local
+	// player's Command Center (or first own object) as soon as it arrives in a snapshot.
+	void ensureCameraOnOwnBase(const NetClient& client);
+	// TheSuperHackers @feature QA 2026-12-19 Re-apply CommandSetUpgrade swaps on own proxies from mirrored upgrades.
+	void applyPresentationCommandSets(Player* localPlayer);
+	uint32_t m_upgradeVersion = 1;
+	std::unordered_map<uint32_t, uint32_t> m_cmdSetVersion;
+
+	std::unordered_map<uint32_t, ProxyRecord> m_proxies;
+	std::unordered_map<uint32_t,std::vector<uint32_t>> m_passengers;
+	RecentEventOrigins m_recentOrigins;
+	double m_renderFrame = -1;
+	float m_statsTime = 0;
+	unsigned m_statsFrames = 0;
+	float m_fpsWindowTime = 0;
+	unsigned m_fpsWindowFrames = 0;
+	float m_lastFps = 0;
+	double m_lastDelayTicks = 0;
+	uint64_t                                  m_lastAppliedSeq = 0;
+	mutable uint32_t                          m_nextLogFrame = 300;
+	bool                                      m_cameraPositioned = false;
+};
+
+} // namespace Net

@@ -1,0 +1,67 @@
+Core/GameEngine/Source/Common/CommandLine.cpp:414:	TheWritableGlobalData->m_headless = TRUE;
+Core/GameEngine/Source/Common/ReplaySimulation.cpp:55:	if (!TheGlobalData->m_headless)
+Core/GameEngine/Source/Common/ReplaySimulation.cpp:195:				TheGlobalData->m_headless ? L" -headless" : L"",
+Core/GameEngine/Source/Common/System/Debug.cpp:65:	if (TheGlobalData && TheGlobalData->m_headless)
+Core/GameEngine/Source/Common/System/Debug.cpp:278:	if (crashHandler == nullptr && !(TheGlobalData && TheGlobalData->m_headless))
+Core/GameEngine/Source/Common/System/Debug.cpp:288:	if (crashHandler == nullptr && !(TheGlobalData && TheGlobalData->m_headless))
+Core/GameEngine/Source/Common/System/Debug.cpp:329:	if (crashHandler == nullptr && !(TheGlobalData && TheGlobalData->m_headless))
+Core/GameEngine/Source/GameClient/Display.cpp:204:	if (TheGlobalData->m_headless)
+Core/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp:1412:	if (TheGlobalData->m_headless)
+Core/GameEngine/Source/GameLogic/System/GameLogicDispatch.cpp:273:	if ((!isInShellGame() || !isInGame()) && showScoreScreen && !TheGlobalData->m_headless)
+Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp:289:	if (TheGlobalData->m_headless)
+Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp:485:	if (!TheGlobalData->m_headless)
+Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp:489:	if (!TheGlobalData->m_headless)
+Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp:780:	if (!TheGlobalData->m_headless)
+Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp:835:	if (!TheGlobalData->m_headless)
+Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp:957:	if (!TheGlobalData->m_headless)
+Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp:1886:	if (TheGlobalData->m_headless)
+Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp:1945:	if (TheGlobalData->m_headless)
+Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp:2201:				if (m_profilerFrameCapture && !TheGlobalData->m_headless)
+Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DTerrainVisual.cpp:216:	if (!TheGlobalData->m_headless)
+Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DTerrainVisual.cpp:1157:	return TheGlobalData->m_headless == FALSE;
+Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DView.cpp:724:	if (TheGlobalData->m_headless)
+Generals/Code/GameEngine/Include/Common/GlobalData.h:124:	Bool m_headless;
+Generals/Code/GameEngine/Source/Common/GameEngine.cpp:436:		initSubsystem(TheAudio,"TheAudio", createAudioManager(TheGlobalData->m_headless), nullptr);
+Generals/Code/GameEngine/Source/Common/GameEngine.cpp:449:		initSubsystem(TheParticleSystemManager,"TheParticleSystemManager", createParticleSystemManager(TheGlobalData->m_headless), nullptr);
+Generals/Code/GameEngine/Source/Common/GameEngine.cpp:473:		initSubsystem(TheRadar,"TheRadar", createRadar(TheGlobalData->m_headless), nullptr);
+Generals/Code/GameEngine/Source/Common/GlobalData.cpp:637:	m_headless = FALSE;
+Generals/Code/GameEngine/Source/GameClient/GameClient.cpp:245:	TheDisplayStringManager = TheGlobalData->m_headless ? NEW DisplayStringManagerDummy : createDisplayStringManager();
+Generals/Code/GameEngine/Source/GameClient/GameClient.cpp:251:	if (!TheGlobalData->m_headless)
+Generals/Code/GameEngine/Source/GameClient/GameClient.cpp:301:	TheFontLibrary = TheGlobalData->m_headless ? NEW FontLibraryDummy : createFontLibrary();
+Generals/Code/GameEngine/Source/GameClient/GameClient.cpp:306:	TheMouse = TheGlobalData->m_headless ? NEW MouseDummy : createMouse();
+Generals/Code/GameEngine/Source/GameClient/GameClient.cpp:324:	TheWindowManager = TheGlobalData->m_headless ? NEW GameWindowManagerDummy : createWindowManager();
+Generals/Code/GameEngine/Source/GameClient/InGameUI.cpp:1331:	TheTacticalView = createView(TheGlobalData->m_headless);
+Generals/Code/GameEngine/Source/GameClient/InGameUI.cpp:4174:	if (TheGlobalData->m_headless)
+Generals/Code/GameEngine/Source/GameClient/InGameUI.cpp:4231:	if (TheGlobalData->m_headless)
+Generals/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp:377:	TheGhostObjectManager = createGhostObjectManager(TheGlobalData->m_headless);
+Generals/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp:968:	const Bool busyDisplay = busySystem && !TheGlobalData->m_headless;
+Generals/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp:1159:		if(m_loadScreen && !TheGlobalData->m_headless)
+Generals/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp:1972:		if (!TheGlobalData->m_headless)
+Generals/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DAssetManager.cpp:825:	if (TheGlobalData->m_headless)
+Generals/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DAssetManager.cpp:844:	if (TheGlobalData->m_headless)
+Generals/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DAssetManager.cpp:893:	if (TheGlobalData->m_headless)
+Generals/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DBridgeBuffer.cpp:773:	if (TheGlobalData->m_headless)
+Generals/Code/GameEngineDevice/Source/W3DDevice/GameLogic/W3DGhostObject.cpp:452:	if (TheGlobalData->m_headless)
+Generals/Code/Main/WinMain.cpp:844:		if(!TheGlobalData->m_headless && initializeAppWindows(hInstance, nCmdShow, TheGlobalData->m_windowed) == false)
+GeneralsMD/Code/GameEngine/Include/Common/GlobalData.h:125:	Bool m_headless;
+GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp:515:		initSubsystem(TheAudio,"TheAudio", createAudioManager(TheGlobalData->m_headless), nullptr);
+GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp:535:		initSubsystem(TheParticleSystemManager,"TheParticleSystemManager", createParticleSystemManager(TheGlobalData->m_headless), nullptr);
+GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp:593:		initSubsystem(TheRadar,"TheRadar", createRadar(TheGlobalData->m_headless), nullptr);
+GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp:639:	m_headless = FALSE;
+GeneralsMD/Code/GameEngine/Source/GameClient/GameClient.cpp:253:	TheDisplayStringManager = TheGlobalData->m_headless ? NEW DisplayStringManagerDummy : createDisplayStringManager();
+GeneralsMD/Code/GameEngine/Source/GameClient/GameClient.cpp:259:	if (!TheGlobalData->m_headless)
+GeneralsMD/Code/GameEngine/Source/GameClient/GameClient.cpp:309:	TheFontLibrary = TheGlobalData->m_headless ? NEW FontLibraryDummy : createFontLibrary();
+GeneralsMD/Code/GameEngine/Source/GameClient/GameClient.cpp:314:	TheMouse = TheGlobalData->m_headless ? NEW MouseDummy : createMouse();
+GeneralsMD/Code/GameEngine/Source/GameClient/GameClient.cpp:332:	TheWindowManager = TheGlobalData->m_headless ? NEW GameWindowManagerDummy : createWindowManager();
+GeneralsMD/Code/GameEngine/Source/GameClient/InGameUI.cpp:1359:	TheTacticalView = createView(TheGlobalData->m_headless);
+GeneralsMD/Code/GameEngine/Source/GameClient/InGameUI.cpp:4288:	if (TheGlobalData->m_headless)
+GeneralsMD/Code/GameEngine/Source/GameClient/InGameUI.cpp:4345:	if (TheGlobalData->m_headless)
+GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp:382:	TheGhostObjectManager = createGhostObjectManager(TheGlobalData->m_headless);
+GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp:1109:	const Bool busyDisplay = busySystem && !TheGlobalData->m_headless;
+GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp:2265:		if (!TheGlobalData->m_headless)
+GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DAssetManager.cpp:857:	if (TheGlobalData->m_headless)
+GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DAssetManager.cpp:876:	if (TheGlobalData->m_headless)
+GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DAssetManager.cpp:925:	if (TheGlobalData->m_headless)
+GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DBridgeBuffer.cpp:776:	if (TheGlobalData->m_headless)
+GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameLogic/W3DGhostObject.cpp:456:	if (TheGlobalData->m_headless)
+GeneralsMD/Code/Main/WinMain.cpp:872:		if(!TheGlobalData->m_headless && initializeAppWindows(hInstance, nCmdShow, TheGlobalData->m_windowed) == false)

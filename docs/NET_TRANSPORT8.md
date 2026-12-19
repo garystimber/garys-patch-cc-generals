@@ -1,0 +1,9 @@
+# 5D – transport inventory (protocol v8 unchanged)
+
+Command audit: CommandXlat emits ENTER with the selection placeholder and target ID. ControlBarCommandProcessing sends EXIT with the passenger ID and untargeted EVACUATE with no arguments. CommandValidator matches these layouts. GameLogicDispatch uses the selected group for entry and the selected container plus owned passenger for individual exit. No dispatch change.
+
+NetServerManager filters contained objects outside the viewer mask. Group 8 already carries containedBy, but hiding the passenger drawable did not populate the control bar. The client now indexes live local passengers by present, non-ghost parent, in ID order (not guaranteed boarding order). This is a display index, not native containment. Count, inventory callbacks, extra slots, rappel eligibility and evacuation availability read it for proxies. Changed membership invalidates UI even at equal counts. Offline objects retain native queries. No new enemy data is sent.
+
+Build: link_transport8.bat in build/win32-netcode; previous lifecycle8 binary retained. Passed net_protocol_tests.exe, node scripts/net-proxy-lifecycle.cjs (64 aircraft cycles plus synthetic snapshots applied to real Chinook and Ranger proxies: boarding, visibility after exit, same-count swap, other viewer, ghost/missing parent and cleanup), node scripts/local-match.cjs --smoke and node --test scripts/local-match.test.cjs (5/5 including two clients). Loopback runs verify startup and snapshot delivery, not transport orders.
+
+Interactive checks still needed: select a loaded transport and a garrison, verify portraits and multi-slot capacity, click one portrait and then evacuate, confirm correct passengers return. Tunnel sharing and rendered aircraft crash reproduction are not covered by this test.

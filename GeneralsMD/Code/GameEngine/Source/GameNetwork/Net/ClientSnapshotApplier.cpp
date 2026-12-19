@@ -1,0 +1,1074 @@
+/*
+**	Command & Conquer Generals Zero Hour(tm)
+**	Copyright 2025 TheSuperHackers
+**	
+**	This program is free software: you can redistribute it and/or modify
+**	it under the terms of the GNU General Public License as published by
+**	the Free Software Foundation, either version 3 of the License, or
+**	(at your option) any later version.
+**	
+**	This program is distributed in the hope that it will be useful,
+**	but WITHOUT ANY WARRANTY; without even the implied warranty of
+**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**	GNU General Public License for more details.
+**	
+**	You should have received a copy of the GNU General Public License
+**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+#include "PreRTS.h" // Must be first in every GameEngine cpp
+
+// TheSuperHackers @feature S5-02 ClientSnapshotApplier implementation (create/update/remove/ghosts/shroud).
+
+#include "GameNetwork/Net/ClientSnapshotApplier.h"
+#include "GameNetwork/Net/MotionSample.h"
+#include "GameLogic/Module/PhysicsUpdate.h"
+#include "Common/SpecialPower.h"
+#include "GameLogic/Module/SpecialPowerModule.h"
+#include "GameLogic/Module/SpecialPowerUpdateModule.h"
+#include "GameNetwork/Net/NetClient.h"
+#include "GameNetwork/Net/NetEventBus.h"
+#include "GameNetwork/Net/ProgressionMirror.h"
+#include "GameNetwork/Net/ClientTrace.h"
+#include "GameNetwork/Net/CommandValidator.h"
+
+#include "Common/Money.h"
+#include "Common/MessageStream.h"
+#include "Common/AudioEventRTS.h"
+#include "Common/Energy.h"
+#include "Common/Player.h"
+#include "Common/PlayerList.h"
+#include "Common/ThingFactory.h"
+#include "Common/ThingTemplate.h"
+#include "GameClient/Drawable.h"
+#include "GameClient/GameClient.h"
+#include "GameClient/ControlBar.h"
+#include "GameClient/View.h"
+#include "GameClient/Display.h"
+#include "GameClient/InGameUI.h"
+#include "GameClient/Shell.h"
+#include "Common/GlobalData.h"
+#include "Common/FramePacer.h"
+#include "GameLogic/ExperienceTracker.h"
+#include "GameLogic/GameLogic.h"
+#include "GameLogic/Module/BodyModule.h"
+#include "GameLogic/Module/CommandSetUpgrade.h"
+#include "GameLogic/Module/StealthUpdate.h"
+#include "GameLogic/Module/OCLUpdate.h"
+#include "Common/GameUtility.h"
+#include "GameLogic/Module/ContainModule.h"
+#include "GameLogic/Module/SupplyWarehouseDockUpdate.h"
+#include "GameLogic/Module/ProductionUpdate.h"
+#include "GameLogic/Object.h"
+#include "GameLogic/PartitionManager.h"
+#include "GameLogic/Squad.h"
+
+#include <cmath>
+#include <cstdio>
+#include <unordered_set>
+
+namespace Net
+{
+
+ClientSnapshotApplier& ClientSnapshotApplier::instance()
+{
+	static ClientSnapshotApplier applier;
+	return applier;
+}
+
+int ClientSnapshotApplier::passengers(uint32_t parent, void (*visit)(Object*,void*), void* data) const
+{
+	if (!m_proxies.count(parent)) return -1;
+	const auto it = m_passengers.find(parent);
+	if (it == m_passengers.end()) return 0;
+	int count = 0;
+	for (auto id : it->second) {
+		auto* passenger = TheGameLogic->findObjectByID(static_cast<ObjectID>(id));
+		if (!passenger || passenger->isDestroyed()) continue;
+		if (visit) visit(passenger, data);
+		++count;
+	}
+	return count;
+}
+
+bool ClientSnapshotApplier::isProxy(uint32_t id) const
+{
+	return m_proxies.find(id) != m_proxies.end();
+}
+
+bool ClientSnapshotApplier::isDisplayContained(const Object* obj) const
+{
+	if (!obj) return false;
+	const auto it = m_proxies.find(static_cast<uint32_t>(obj->getID()));
+	if (it == m_proxies.end())
+		return obj->isContained() != FALSE;
+	return it->second.containedBy != 0u || obj->isContained() != FALSE;
+}
+
+Object* ClientSnapshotApplier::displayContainerOf(const Object* obj) const
+{
+	if (!obj) return nullptr;
+	const auto it = m_proxies.find(static_cast<uint32_t>(obj->getID()));
+	if (it == m_proxies.end())
+		return const_cast<Object*>(obj->getContainedBy());
+	const uint32_t parentID = it->second.containedBy;
+	if (!parentID || parentID == it->first)
+		return nullptr;
+	const auto parentIt = m_proxies.find(parentID);
+	if (parentIt == m_proxies.end() || parentIt->second.isGhost)
+		return nullptr;
+	if (!TheGameLogic)
+		return nullptr;
+	Object* parentObj = TheGameLogic->findObjectByID(static_cast<ObjectID>(parentID));
+	if (!parentObj || parentObj->isDestroyed())
+		return nullptr;
+	return parentObj;
+}
+
+Object* ClientSnapshotApplier::topDisplayContainerOf(Object* obj) const
+{
+	if (!obj || obj->isDestroyed()) return nullptr;
+	const auto startIt = m_proxies.find(static_cast<uint32_t>(obj->getID()));
+	if (startIt == m_proxies.end())
+	{
+		Object* cur = obj;
+		while (cur && cur->getContainedBy())
+			cur = cur->getContainedBy();
+		return cur;
+	}
+	Object* cur = obj;
+	for (int depth = 0; depth < 8; ++depth)
+	{
+		const auto it = m_proxies.find(static_cast<uint32_t>(cur->getID()));
+		if (it == m_proxies.end())
+			return cur;
+		if (it->second.containedBy == 0u)
+			return cur;
+		Object* parent = displayContainerOf(cur);
+		if (!parent)
+			return nullptr;
+		cur = parent;
+	}
+	return nullptr;
+}
+
+bool ClientSnapshotApplier::flashVisible(uint32_t id, int slot) const
+{
+	const auto it = m_proxies.find(id);
+	return it != m_proxies.end() && !it->second.isGhost && !it->second.hiddenByContainer &&
+		it->second.flashes.visible(slot);
+}
+
+bool ClientSnapshotApplier::flashBarrelVisible(uint32_t id, int slot, int barrelIdx, int barrelCount) const
+{
+	const auto it = m_proxies.find(id);
+	return it != m_proxies.end() && !it->second.isGhost && !it->second.hiddenByContainer &&
+		it->second.flashes.visible(slot) &&
+		it->second.flashes.activeBarrel(slot, barrelCount) == barrelIdx;
+}
+
+bool ClientSnapshotApplier::renderConstruction(uint32_t id, float& percent) const
+{
+	const auto it = m_proxies.find(id);
+	return it != m_proxies.end() && !it->second.isGhost && !it->second.hiddenByContainer &&
+		it->second.track.construction(m_renderFrame, percent);
+}
+
+bool ClientSnapshotApplier::eventOrigin(uint32_t id, uint32_t tick, RenderPose& pose) const
+{
+	const auto it = m_proxies.find(id);
+	if (it == m_proxies.end()) return m_recentOrigins.find(id,tick,pose);
+	const ProxyRecord& rec = it->second;
+	if (rec.isGhost || rec.hiddenByContainer || !rec.track.count)
+		return m_recentOrigins.find(id, tick, pose);
+	// A delayed cue can predate a replacement. Never clamp it to the new
+	// instance if the previous instance still covers its timestamp.
+	if (tick < rec.track.samples[0].frame && m_recentOrigins.find(id,tick,pose)) return true;
+	RenderPose rate;
+	return rec.track.sample(tick,pose,rate);
+}
+
+bool ClientSnapshotApplier::renderJoint(uint32_t id, int slot, float& yaw, float& pitch) const
+{
+	const auto it = m_proxies.find(id);
+	return it != m_proxies.end() && !it->second.isGhost && !it->second.hiddenByContainer &&
+		it->second.track.joint(m_renderFrame, slot, yaw, pitch);
+}
+
+bool ClientSnapshotApplier::renderPose(uint32_t id, RenderPose& pose, RenderPose& rate) const
+{
+	const auto it = m_proxies.find(id);
+	return it != m_proxies.end() && !it->second.isGhost && !it->second.hiddenByContainer &&
+		it->second.track.sample(m_renderFrame, pose, rate);
+}
+
+void ClientSnapshotApplier::reset()
+{
+	m_renderFrame = -1;
+	m_statsTime = 0;
+	m_statsFrames = 0;
+	m_cameraPositioned = false;
+	m_passengers.clear();
+	m_proxies.clear();
+	m_recentOrigins = RecentEventOrigins{};
+	m_lastAppliedSeq = 0;
+	m_nextLogFrame = 300;
+}
+
+size_t ClientSnapshotApplier::ghostCount() const
+{
+	size_t count = 0;
+	for (const auto& kv : m_proxies)
+	{
+		if (kv.second.isGhost)
+			++count;
+	}
+	return count;
+}
+
+static bool isViewerOwned(const Player* owner, const Player* localPlayer)
+{
+	if (!owner || !localPlayer)
+		return false;
+	if (owner == localPlayer)
+		return true;
+	return owner->getRelationship(localPlayer->getDefaultTeam()) == ALLIES;
+}
+
+Object* ClientSnapshotApplier::createProxy(const NetObjectState& state)
+{
+	if (!TheThingFactory || !TheGameLogic || !ThePlayerList || state.objectID == 0u)
+		return nullptr;
+
+	const ThingTemplate* tmpl = TheThingFactory->findByTemplateID(static_cast<UnsignedShort>(state.templateID));
+	if (!tmpl)
+	{
+		std::printf("[ClientApplier] Unknown templateID=%u for server objectID=%u\n",
+			static_cast<unsigned>(state.templateID), static_cast<unsigned>(state.objectID));
+		std::fflush(stdout);
+		return nullptr;
+	}
+
+	Player* owner = nullptr;
+	if (state.ownerPlayerIndex < static_cast<uint8_t>(ThePlayerList->getPlayerCount()))
+		owner = ThePlayerList->getNthPlayer(static_cast<Int>(state.ownerPlayerIndex));
+	if (!owner)
+		owner = ThePlayerList->getNeutralPlayer();
+	Team* team = owner ? owner->getDefaultTeam() : nullptr;
+
+	// Preserve the monotonic local counter across all proxy and FX creations.
+	if (static_cast<uint32_t>(TheGameLogic->getObjectIDCounter())<CLIENT_LOCAL_ID_BASE)
+		TheGameLogic->setObjectIDCounter(static_cast<ObjectID>(CLIENT_LOCAL_ID_BASE));
+	TheGameLogic->reserveNextProxyID(static_cast<ObjectID>(state.objectID));
+	struct ClearReservation { ~ClearReservation() { TheGameLogic->reserveNextProxyID(INVALID_ID); } } clear;
+	Object* obj = TheThingFactory->newObject(tmpl, team);
+
+	if (obj && static_cast<uint32_t>(obj->getID()) != state.objectID)
+	{
+		std::printf("[ClientApplier] WARNING: ID mismatch expected=%u got=%u (%s)\n",
+			static_cast<unsigned>(state.objectID),
+			static_cast<unsigned>(obj->getID()),
+			tmpl->getName().str());
+		std::fflush(stdout);
+	}
+	return obj;
+}
+
+void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, const NetObjectState& state, bool isNew, int viewer)
+{
+	if (!obj)
+		return;
+
+	const bool posChanged = isNew ||
+		rec.lastPosX != state.posX ||
+		rec.lastPosY != state.posY ||
+		rec.lastPosZ != state.posZ;
+	const bool ownerChanged = isNew || (rec.ownerPlayerIndex != state.ownerPlayerIndex);
+
+	// Group 6: Owner (apply before position/partition so looker uses the right player)
+	if (ownerChanged && ThePlayerList &&
+		state.ownerPlayerIndex < static_cast<uint8_t>(ThePlayerList->getPlayerCount()))
+	{
+		if (Player* newOwner = ThePlayerList->getNthPlayer(static_cast<Int>(state.ownerPlayerIndex)))
+		{
+			if (obj->getControllingPlayer() != newOwner)
+			{
+				obj->setTeam(newOwner->getDefaultTeam());
+				// TheSuperHackers @bugfix QA 2026-12-19 Object::defect flashes the captured object; mirror that on the client.
+				if (!isNew)
+					if (Drawable* draw = obj->getDrawable())
+						draw->flashAsSelected();
+			}
+		}
+		rec.ownerPlayerIndex = state.ownerPlayerIndex;
+	}
+
+	// Group 0: Position
+	if (posChanged)
+	{
+		Coord3D pos;
+		pos.x = dequantizePosXY(state.posX);
+		pos.y = dequantizePosXY(state.posY);
+		pos.z = dequantizePosZ(state.posZ);
+		obj->setPosition(&pos);
+		rec.lastPosX = state.posX;
+		rec.lastPosY = state.posY;
+		rec.lastPosZ = state.posZ;
+	}
+
+	// Group 1: Orientation
+	obj->setOrientation(dequantizeAngle(state.orientation));
+
+	// Group 3: Status bits (MUST run before Group 2: Health so OBJECT_STATUS_UNDER_CONSTRUCTION
+	// is set prior to ActiveBody::internalChangeHealth() on a newly spawned 1% HP building;
+	// otherwise ActiveBody triggers evaluateVisualCondition() for BODY_REALLYDAMAGED flames.)
+	ObjectStatusMaskType wantStatus;
+	for (Int bit = 0; bit < static_cast<Int>(OBJECT_STATUS_COUNT); ++bit)
+	{
+		// DESTROYED is local queue membership, not a visual status. Setting it here
+		// makes destroyObject skip scheduling deletion; clearing it queues twice.
+		if (bit == OBJECT_STATUS_DESTROYED ? obj->isDestroyed() : (bit < 64 && (state.statusBits & (1ull << bit))))
+			wantStatus.set(bit);
+	}
+	const ObjectStatusMaskType curStatus = obj->getStatusBits();
+	const bool hadUnderConstStatus = curStatus.test(OBJECT_STATUS_UNDER_CONSTRUCTION) != FALSE;
+	const bool wantUnderConstStatus = wantStatus.test(OBJECT_STATUS_UNDER_CONSTRUCTION) != FALSE;
+	if (curStatus != wantStatus)
+	{
+		ObjectStatusMaskType toClear = curStatus;
+		toClear.clear(wantStatus);
+		ObjectStatusMaskType toSet = wantStatus;
+		toSet.clear(curStatus);
+		if (toClear.any())
+			obj->setStatus(toClear, FALSE);
+		if (toSet.any())
+			obj->setStatus(toSet, TRUE);
+	}
+
+	// TheSuperHackers @bugfix QA 2026-12-19 Stealth look (translucent for friends, heat-vision when detected) is set
+	// by StealthUpdate::update, which never runs on the client. Derive it from the mirrored status bits instead.
+	if (StealthUpdate* stealth = obj->getStealth())
+	{
+		if (Drawable* draw = obj->getDrawable())
+			draw->setStealthLook(stealth->calcStealthLookForPresentation(rts::getObservedOrLocalPlayer()));
+	}
+
+	// Group 2: Health
+	if (BodyModuleInterface* body = obj->getBodyModule())
+	{
+		const Real targetMax = dequantizeHealth(state.maxHealth);
+		if (targetMax >= 1.0f && std::fabs(body->getMaxHealth() - targetMax) > 0.5f)
+		{
+			body->setMaxHealth(targetMax, SAME_CURRENTHEALTH);
+		}
+		const Real targetHp = dequantizeHealth(state.health);
+		const Real delta = targetHp - body->getHealth();
+		if (std::fabs(delta) > 0.5f)
+		{
+			body->internalChangeHealth(delta);
+		}
+		if (!isNew && hadUnderConstStatus && !wantUnderConstStatus)
+		{
+			body->evaluateVisualCondition();
+		}
+	}
+
+	if (state.supplyBoxes >= 0)
+	{
+		static const NameKeyType warehouseKey = NAMEKEY("SupplyWarehouseDockUpdate");
+		if (auto* warehouse = static_cast<SupplyWarehouseDockUpdate*>(obj->findUpdateModule(warehouseKey)))
+			warehouse->mirrorBoxes(state.supplyBoxes);
+	}
+
+	// Visibility is immediate. Group 4 follows the delayed render clock for live proxies,
+	// but ghosts have no presentation track so apply their ModelConditionFlags directly here.
+	rec.containedBy = state.containedBy;
+	const bool isContained = (state.containedBy != 0u);
+	if (Drawable* draw = obj->getDrawable())
+	{
+		// Group 8: Container visibility (hide contained proxies so they do not float outside transports/buildings)
+		if (isContained != rec.hiddenByContainer)
+		{
+			draw->setDrawableHidden(isContained ? TRUE : FALSE);
+			rec.hiddenByContainer = isContained;
+		}
+		if (state.isGhost)
+		{
+			ModelConditionFlags flags;
+			for (Int bit = 0; bit < static_cast<Int>(MODELCONDITION_COUNT); ++bit)
+			{
+				const uint64_t word = bit < 64 ? state.modelCondLo : state.modelCondHi;
+				if (word & (1ull << (bit % 64))) flags.set(bit);
+			}
+			if (draw->getModelConditionFlags() != flags)
+				draw->replaceModelConditionFlags(flags, FALSE);
+		}
+	}
+	else
+	{
+		rec.hiddenByContainer = isContained;
+	}
+
+	// TheSuperHackers @fix CTO2 2026-12-13 Mirror remote power and temporary outages.
+	if ((isNew || ownerChanged) && obj->isKindOf(KINDOF_POWERED) && ThePlayerList)
+	{
+		const Player* owner = obj->getControllingPlayer();
+		const Bool brownOut = owner && owner->getEnergy() && !owner->getEnergy()->hasSufficientPower();
+		if (brownOut)
+			obj->setDisabled(DISABLED_UNDERPOWERED);
+		else
+			obj->clearDisabled(DISABLED_UNDERPOWERED);
+	}
+
+	// Group 5: Construction percent
+	const Real constr = (state.constructionPercent >= CONSTRUCTION_MAX)
+		? -1.0f
+		: static_cast<Real>(state.constructionPercent);
+	obj->setConstructionPercent(constr);
+	UpgradeMaskType completed;
+	completed.clear();
+	for (auto idx : state.objectUpgrades) completed.set(idx);
+	obj->setPresentationUpgrades(completed);
+
+	// Group 7: Veterancy (no audio/FX feedback on client proxy sync)
+	if (ExperienceTracker* et = obj->getExperienceTracker())
+	{
+		if (static_cast<uint8_t>(et->getVeterancyLevel()) != state.veterancy)
+			et->setVeterancyLevel(static_cast<VeterancyLevel>(state.veterancy), FALSE);
+	}
+
+	// TheSuperHackers @feature S5-02/v13 Shroud, dynamic vision (Spy Drone/Satellite/ViewObjectRange),
+	// spied enemy vision (CIA Intelligence/Satellite Hack), and overridable special-power steering.
+	const bool nowUnderConst = (state.statusBits & (1ull << OBJECT_STATUS_UNDER_CONSTRUCTION)) != 0ull;
+	const bool underConstChanged = isNew || (rec.wasUnderConstruction != nowUnderConst);
+	rec.wasUnderConstruction = nowUnderConst;
+
+	const Player* viewerPlayer = nullptr;
+	if (ThePlayerList)
+	{
+		if (viewer >= 0 && viewer < ThePlayerList->getPlayerCount())
+			viewerPlayer = ThePlayerList->getNthPlayer(viewer);
+		if (!viewerPlayer)
+			viewerPlayer = ThePlayerList->getLocalPlayer();
+	}
+	const bool viewerOwned = isViewerOwned(obj->getControllingPlayer(), viewerPlayer);
+	const bool wantVisionSpied = !state.isGhost && state.visionSpied && !viewerOwned && viewerPlayer != nullptr;
+	const int wantSpiedPlayer = wantVisionSpied ? static_cast<int>(viewerPlayer->getPlayerIndex()) : -1;
+
+	bool partitionRefreshed = false;
+	if (rec.visionSpiedPlayer != wantSpiedPlayer)
+	{
+		if (rec.visionSpiedPlayer >= 0)
+		{
+			obj->setVisionSpied(FALSE, rec.visionSpiedPlayer);
+			rec.visionSpiedPlayer = -1;
+			partitionRefreshed = true;
+		}
+	}
+
+	if (!state.isGhost && (viewerOwned || wantVisionSpied))
+	{
+		const Real curRange = obj->getShroudClearingRange();
+		const Real targetRange = static_cast<Real>(state.shroudClearingRange);
+		rec.lastShroudClearingRange = state.shroudClearingRange;
+		if (curRange != targetRange)
+		{
+			obj->setShroudClearingRange(targetRange);
+			const Coord3D* p = obj->getPosition();
+			if (p && (p->x || p->y || p->z))
+				partitionRefreshed = true;
+		}
+	}
+
+	if (rec.visionSpiedPlayer != wantSpiedPlayer && wantSpiedPlayer >= 0)
+	{
+		obj->setVisionSpied(TRUE, wantSpiedPlayer);
+		rec.visionSpiedPlayer = wantSpiedPlayer;
+		partitionRefreshed = true;
+	}
+
+	if (!partitionRefreshed && (posChanged || ownerChanged || underConstChanged) && (viewerOwned || wantVisionSpied))
+	{
+		obj->handlePartitionCellMaintenance();
+	}
+
+	const bool mirrorOverride = !state.isGhost && state.ownerPlayerIndex == viewer && state.overridableActive;
+	for (auto m = obj->getBehaviorModules(); m && *m; ++m)
+	{
+		if (SpecialPowerUpdateInterface* spu = (*m)->getSpecialPowerUpdateInterface())
+		{
+			if (spu->doesSpecialPowerHaveOverridableDestination())
+				spu->mirrorOverridableActive(mirrorOverride);
+		}
+	}
+}
+
+// TheSuperHackers @feature CTO2 2026-12-13 Exercise real player-grid application in isolated proxy QA.
+static void applyGridSnapshots(const NetPlayerState& ps)
+{
+	for (Int i=0;i<ThePlayerList->getPlayerCount() && static_cast<size_t>(i)<ps.grids.size();++i) {
+		Player* owner=ThePlayerList->getNthPlayer(i);
+		const auto& g=ps.grids[i];
+		if (owner && owner->getEnergy()) owner->getEnergy()->setSnapshotTotals(g.produced,g.consumed,g.outageUntil);
+	}
+}
+
+void ClientSnapshotApplier::applyPlayerState(const NetClient& client, const NetPlayerState& ps)
+{
+	if (!ThePlayerList)
+		return;
+
+	Player* localPlayer = ThePlayerList->getLocalPlayer();
+	if (!localPlayer)
+		localPlayer = ThePlayerList->getNthPlayer(static_cast<Int>(client.realPlayerIndex()));
+	if (!localPlayer)
+		return;
+
+	localPlayer->refreshNetworkProgression();
+
+	// The server emits contiguous entries per producer. Clear old mirrors on
+	// completion, cancellation, loss of ownership or loss of visibility.
+	for (const auto& pair : m_proxies)
+	{
+		Object* obj=TheGameLogic->findObjectByID(static_cast<ObjectID>(pair.first));
+		auto* pu=obj ? obj->getProductionUpdateInterface() : nullptr;
+		if (!pu) continue;
+		const Net::QueueItem* first=nullptr;
+		unsigned count=0;
+		if (!pair.second.isGhost && obj->getControllingPlayer()==localPlayer)
+		{
+			for (const auto& q : ps.queues)
+			{
+				if (q.producer==pair.first) { if (!first) first=&q; ++count; }
+				else if (first) break;
+			}
+		}
+		pu->mirrorQueue(first,count);
+	}
+	applyGridSnapshots(ps);
+	if (Money* money = localPlayer->getMoney())
+	{
+		const UnsignedInt cur = money->countMoney();
+		const UnsignedInt target = static_cast<UnsignedInt>(ps.money);
+		if (target > cur)
+			money->deposit(target - cur, FALSE);
+		else if (cur > target)
+			money->withdraw(cur - target, FALSE);
+	}
+
+	// Mirror completed and in-progress player upgrades strictly as presentation masks
+	// (never call Player::addUpgrade on a frozen client, which invokes gameplay UpgradeModules).
+	{
+		UpgradeMaskType completed;
+		completed.clear();
+		for (uint32_t idx : ps.upgrades)
+		{
+			if (idx < static_cast<uint32_t>(UPGRADE_MAX_COUNT))
+				completed.set(static_cast<Int>(idx));
+		}
+		UpgradeMaskType inProgress;
+		inProgress.clear();
+		if (TheUpgradeCenter != nullptr)
+		{
+			for (const Net::QueueItem& q : ps.queues)
+			{
+				if (!q.upgrade)
+					continue;
+				if (const UpgradeTemplate* ut = TheUpgradeCenter->findUpgradeByKey(static_cast<NameKeyType>(q.key)))
+				{
+					if (ut->getUpgradeType() == UPGRADE_TYPE_PLAYER)
+						inProgress.set(ut->getUpgradeMask());
+				}
+			}
+		}
+		if (localPlayer->setPresentationUpgrades(completed, inProgress))
+		{
+			++m_upgradeVersion;
+			if (TheControlBar)
+				TheControlBar->markUIDirty();
+		}
+		applyPresentationCommandSets(localPlayer);
+	}
+}
+
+void ClientSnapshotApplier::applyPresentationCommandSets(Player* localPlayer)
+{
+	if (!localPlayer)
+		return;
+	static const NameKeyType cmdSetUpgradeKey = NAMEKEY("CommandSetUpgrade");
+	const UpgradeMaskType& mask = localPlayer->getCompletedUpgradeMask();
+	for (auto& entry : m_proxies)
+	{
+		if (entry.second.isGhost)
+			continue;
+		uint32_t& done = m_cmdSetVersion[entry.first];
+		if (done == m_upgradeVersion)
+			continue;
+		Object* obj = TheGameLogic->findObjectByID(static_cast<ObjectID>(entry.first));
+		if (!obj || obj->getControllingPlayer() != localPlayer)
+			continue;
+		done = m_upgradeVersion;
+		// Same order as the original: every CommandSetUpgrade whose triggers hold applies, the last one wins.
+		for (BehaviorModule** m = obj->getBehaviorModules(); *m; ++m)
+		{
+			if ((*m)->getModuleNameKey() == cmdSetUpgradeKey)
+				static_cast<CommandSetUpgrade*>(*m)->applyForPresentation(mask);
+		}
+	}
+}
+
+void ClientSnapshotApplier::updatePresentationStates()
+{
+	static_assert(MODELCONDITION_COUNT <= 128, "Snapshot flag capacity exceeded");
+	for (auto& entry : m_proxies)
+	{
+		ProxyRecord& rec = entry.second;
+		if (rec.isGhost || rec.hiddenByContainer) continue;
+		const auto* sample = rec.track.stateAt(m_renderFrame);
+		if (!sample || (rec.hasDisplayedSample && rec.displayedSample == sample->frame)) continue;
+		Object* obj = TheGameLogic->findObjectByID(static_cast<ObjectID>(entry.first));
+		Drawable* draw = obj ? obj->getDrawable() : nullptr;
+		if (!draw) continue;
+		if (PhysicsBehavior* physics = obj->getPhysics())
+		{
+			const MotionSample motion = MotionSample::unpack(sample->motion);
+			Coord3D v, a;
+			v.x = motion.vx; v.y = motion.vy; v.z = motion.vz;
+			a.x = motion.ax; a.y = motion.ay; a.z = motion.az;
+			physics->setPresentationMotion(v, a, static_cast<PhysicsTurningType>(motion.turn),
+				motion.motive ? 0xffffffffu : 0u);
+		}
+		ModelConditionFlags flags;
+		for (Int bit = 0; bit < static_cast<Int>(MODELCONDITION_COUNT); ++bit)
+		{
+			const uint64_t word = bit < 64 ? sample->lo : sample->hi;
+			if (word & (1ull << (bit % 64))) flags.set(bit);
+		}
+		rec.track.visitChanges(rec.displayedSample, rec.hasDisplayedSample, m_renderFrame,
+			[&rec](const PresentationTrack::Sample& s) {
+				auto bit = [&s](int n) { return ((n<64 ? s.lo : s.hi) >> (n%64)) & 1u; };
+				rec.flashes.observe(unsigned(bit(MODELCONDITION_FIRING_A) |
+					(bit(MODELCONDITION_FIRING_B)<<1) | (bit(MODELCONDITION_FIRING_C)<<2)));
+			});
+		if (draw->getModelConditionFlags() != flags)
+			draw->replaceModelConditionFlags(flags, FALSE);
+		rec.displayedSample = sample->frame;
+		rec.hasDisplayedSample = true;
+	}
+}
+
+void ClientSnapshotApplier::applyIfNeeded(const NetClient& client)
+{
+	if (!TheGameLogic || !TheGameLogic->isInGame() || !client.hasValidBaseline())
+		return;
+
+	const uint64_t seq = client.snapshotSequence();
+	const double latest = client.appliedFrame();
+	const float dt = TheFramePacer->getUpdateTime();
+	// TheSuperHackers @fix CTO2 2026-12-13 Align proxy playback with the native frozen/halted clock.
+	const bool stopped=TheFramePacer->isTimeFrozen() || TheFramePacer->isGameHalted();
+	if (!stopped) for (auto& entry : m_proxies) entry.second.flashes.advance(dt);
+	const double previous = m_renderFrame;
+	m_renderFrame=nextPresentationFrame(previous,latest,dt*LOGICFRAMES_PER_SECOND,seq!=m_lastAppliedSeq,stopped);
+	m_lastDelayTicks = latest - m_renderFrame;
+	m_fpsWindowTime += dt;
+	++m_fpsWindowFrames;
+	if (m_fpsWindowTime >= 0.5f)
+	{
+		m_lastFps = static_cast<float>(m_fpsWindowFrames) / m_fpsWindowTime;
+		m_fpsWindowTime = 0;
+		m_fpsWindowFrames = 0;
+	}
+	if (TheGlobalData->m_renderDiag)
+	{
+		m_statsTime += dt;
+		++m_statsFrames;
+		if (m_statsTime >= 3.f)
+		{
+			std::printf("[Presentation] fps=%.1f cap=%d logicHz=%d delayTicks=%.2f\n", m_statsFrames/m_statsTime,
+				TheFramePacer->getActualFramesPerSecondLimit(), TheFramePacer->getActualLogicTimeScaleFps(), latest-m_renderFrame);
+			std::fflush(stdout);
+			m_statsFrames = 0;
+			m_statsTime = 0;
+		}
+	}
+	// Keep the displayed samples resident through long pauses. NetClient still
+	// receives and validates packets; apply its newest baseline on resume.
+	if (stopped && previous >= 0 && latest >= previous) return;
+	if (seq == m_lastAppliedSeq)
+	{
+		if (std::floor(previous) != std::floor(m_renderFrame)) updatePresentationStates();
+		return;
+	}
+	m_lastAppliedSeq = seq;
+	m_recentOrigins.expire(m_renderFrame);
+
+	applyObjects(client.worldObjects(),client.appliedFrame(),client.realPlayerIndex());
+	// Flush destroyed proxies immediately so high-FPS render frames never draw/query onDelete()'d modules.
+	TheGameLogic->processDestroyList();
+	applyPlayerState(client, client.playerState());
+
+	if (!m_cameraPositioned)
+		ensureCameraOnOwnBase(client);
+
+	const uint32_t serverFrame = client.appliedFrame();
+	if (serverFrame >= m_nextLogFrame)
+	{
+		logPeriodicStats(client, serverFrame);
+		while (m_nextLogFrame <= serverFrame)
+			m_nextLogFrame += 300u;
+	}
+}
+
+void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs, uint32_t tick, int viewer)
+{
+	std::unordered_set<uint32_t> seenIds;
+	seenIds.reserve(objs.size() * 2u + 16u);
+	bool ownedUiDirty = false;
+
+	for (const NetObjectState& state : objs)
+	{
+		Net::traceStep("apply",state.objectID,state.templateID);
+		seenIds.insert(state.objectID);
+
+		auto it = m_proxies.find(state.objectID);
+		Object* obj = TheGameLogic->findObjectByID(static_cast<ObjectID>(state.objectID));
+
+		// Never apply state to an instance whose onDestroy callbacks already ran.
+		if (it != m_proxies.end() && (it->second.templateID != state.templateID || (obj && obj->isDestroyed())))
+		{
+			if (it->second.ownerPlayerIndex == viewer)
+				ownedUiDirty = true;
+			if (!it->second.isGhost && !it->second.hiddenByContainer)
+				m_recentOrigins.remember(it->first,tick,it->second.track);
+			if (obj && !obj->isDestroyed())
+			{
+				if (it->second.visionSpiedPlayer >= 0)
+				{
+					obj->setVisionSpied(FALSE, it->second.visionSpiedPlayer);
+					it->second.visionSpiedPlayer = -1;
+				}
+				if (TheInGameUI && obj->getControllingPlayer())
+					TheInGameUI->removeIdleWorker(obj, obj->getControllingPlayer()->getPlayerIndex());
+				TheGameLogic->destroyObject(obj);
+			}
+			m_proxies.erase(it);
+			it = m_proxies.end();
+			obj = nullptr;
+		}
+
+		if (it == m_proxies.end() || !obj)
+		{
+			obj = createProxy(state);
+			if (!obj)
+				continue;
+			ProxyRecord rec;
+			rec.objectID = state.objectID;
+			rec.templateID = state.templateID;
+			rec.ownerPlayerIndex = state.ownerPlayerIndex;
+			rec.isGhost = state.isGhost;
+			applyObjectState(obj, rec, state, true, viewer);
+			m_proxies[state.objectID] = rec;
+			if (!state.isGhost && state.ownerPlayerIndex == viewer)
+				ownedUiDirty = true;
+		}
+		else
+		{
+			ProxyRecord& rec = it->second;
+			const bool wasOwned = (rec.ownerPlayerIndex == viewer);
+			const bool nowOwned = (state.ownerPlayerIndex == viewer);
+			const bool wasGhost = rec.isGhost;
+			const bool wasUnderConst = obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION) != FALSE;
+			const bool nowUnderConst = (state.statusBits & (1ull << OBJECT_STATUS_UNDER_CONSTRUCTION)) != 0ull;
+			if ((wasOwned != nowOwned) || (nowOwned && (wasUnderConst != nowUnderConst || wasGhost != state.isGhost)))
+				ownedUiDirty = true;
+			if (state.isGhost)
+			{
+				// TheSuperHackers @feature S5-02 Ghost structure: preserve recent origin on live->ghost
+				// transition, then freeze at last seen state.
+				if (!rec.isGhost && !rec.hiddenByContainer)
+					m_recentOrigins.remember(state.objectID, tick, rec.track);
+				if (rec.visionSpiedPlayer >= 0)
+				{
+					obj->setVisionSpied(FALSE, rec.visionSpiedPlayer);
+					rec.visionSpiedPlayer = -1;
+				}
+				for (auto m = obj->getBehaviorModules(); m && *m; ++m)
+				{
+					if (SpecialPowerUpdateInterface* spu = (*m)->getSpecialPowerUpdateInterface())
+						spu->mirrorOverridableActive(false);
+				}
+				rec.isGhost = true;
+			}
+			else
+			{
+				if (!rec.isGhost && !rec.hiddenByContainer && state.containedBy != 0u)
+					m_recentOrigins.remember(state.objectID, tick, rec.track);
+				rec.isGhost = false;
+				applyObjectState(obj, rec, state, false, viewer);
+			}
+		}
+		for (auto m=obj->getBehaviorModules(); m && *m; ++m) {
+			auto* sp=(*m)->getSpecialPower();
+			if (!sp || !sp->getSpecialPowerTemplate()) continue;
+			const auto id=sp->getSpecialPowerTemplate()->getID();
+			const auto itTimer=std::find_if(state.timers.begin(),state.timers.end(),[id](const PowerTimer& t){return t.id==id;});
+			if (state.isGhost || itTimer==state.timers.end()) sp->mirrorCooldown(false,0,0);
+			else sp->mirrorCooldown(true,itTimer->deadlineAt(tick),itTimer->progress);
+		}
+		// TheSuperHackers @feature QA 2026-12-19 Supply Drop Zone countdown: the client OCLUpdate never runs, so its
+		// frames stayed at 0 and "next drop" showed millions of minutes. Mirror the server frames.
+		{
+			static const NameKeyType key_OCLUpdate = NAMEKEY("OCLUpdate");
+			auto findTimer = [&state](uint32_t id) { return std::find_if(state.timers.begin(), state.timers.end(), [id](const PowerTimer& t){ return t.id==id; }); };
+			const auto itNext = findTimer(OCL_TIMER_NEXT_ID), itStart = findTimer(OCL_TIMER_START_ID);
+			if (!state.isGhost && itNext != state.timers.end() && itStart != state.timers.end())
+				if (auto* ocl = static_cast<OCLUpdate*>(obj->findUpdateModule(key_OCLUpdate)))
+					ocl->mirrorTimer(itNext->readyFrame, itStart->readyFrame);
+		}
+		if (auto* exit=obj->getObjectExitInterface()) {
+			Coord3D p;
+			p.x=dequantizePosXY(state.rally.x); p.y=dequantizePosXY(state.rally.y); p.z=dequantizePosZ(state.rally.z);
+			const bool visible=state.rally.set && !state.isGhost && state.ownerPlayerIndex==viewer;
+			if (exit->mirrorRally(visible ? &p : nullptr) && TheControlBar && obj->getDrawable() && obj->getDrawable()->isSelected())
+				TheControlBar->markUIDirty();
+		}
+		if (!state.isGhost && !state.containedBy)
+			m_proxies.at(state.objectID).track.push(tick,
+				{dequantizePosXY(state.posX), dequantizePosXY(state.posY), dequantizePosZ(state.posZ),
+				 dequantizeAngle(state.orientation)}, false, state.modelCondLo, state.modelCondHi, state.motion, state.artPose, state.constructionPercent);
+		else
+		{
+			ProxyRecord& rec = m_proxies.at(state.objectID);
+			rec.track.count = 0;
+			rec.flashes = FlashPulses{};
+			rec.hasDisplayedSample = false;
+		}
+	}
+
+	// Remove proxies that are no longer in the snapshot (no death FX/OCL side effects).
+	for (auto it = m_proxies.begin(); it != m_proxies.end(); )
+	{
+		if (seenIds.find(it->first) == seenIds.end())
+		{
+			if (it->second.ownerPlayerIndex == viewer)
+				ownedUiDirty = true;
+			if (!it->second.isGhost && !it->second.hiddenByContainer)
+				m_recentOrigins.remember(it->first, tick, it->second.track);
+			Net::traceStep("remove",it->first,it->second.templateID);
+			if (Object* obj = TheGameLogic->findObjectByID(static_cast<ObjectID>(it->first)))
+			{
+				if (it->second.visionSpiedPlayer >= 0 && !obj->isDestroyed())
+				{
+					obj->setVisionSpied(FALSE, it->second.visionSpiedPlayer);
+					it->second.visionSpiedPlayer = -1;
+				}
+				if (TheInGameUI && obj->getControllingPlayer())
+					TheInGameUI->removeIdleWorker(obj, obj->getControllingPlayer()->getPlayerIndex());
+				TheGameLogic->destroyObject(obj);
+			}
+			it = m_proxies.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
+
+	// Build only after all proxies exist. Never run simulation containment on mirrors.
+	decltype(m_passengers) next;
+	std::vector<uint32_t> ownedTunnels;
+	std::vector<uint32_t> tunnelPassengers;
+	auto isOwnedLiveTunnel = [&](uint32_t id) -> bool {
+		const auto it = m_proxies.find(id);
+		if (it == m_proxies.end() || it->second.isGhost || it->second.ownerPlayerIndex != viewer)
+			return false;
+		const Object* obj = TheGameLogic ? TheGameLogic->findObjectByID(static_cast<ObjectID>(id)) : nullptr;
+		return obj && !obj->isDestroyed() && obj->getContain() && obj->getContain()->isTunnelContain();
+	};
+	for (const auto& kv : m_proxies)
+	{
+		if (isOwnedLiveTunnel(kv.first))
+			ownedTunnels.push_back(kv.first);
+	}
+	for (const auto& s : objs) {
+		if (!s.containedBy || s.containedBy == s.objectID || s.isGhost || s.ownerPlayerIndex != viewer) continue;
+		const auto parent = m_proxies.find(s.containedBy);
+		if (parent == m_proxies.end() || parent->second.isGhost || !m_proxies.count(s.objectID)) continue;
+		// Portable structures (Overlord/Helix gatling, bunker, speaker tower) are upgrades, not ejectable passengers.
+		const Object* passengerObj = TheGameLogic ? TheGameLogic->findObjectByID(static_cast<ObjectID>(s.objectID)) : nullptr;
+		if (passengerObj && passengerObj->isKindOf(KINDOF_PORTABLE_STRUCTURE)) continue;
+		if (isOwnedLiveTunnel(s.containedBy))
+			tunnelPassengers.push_back(s.objectID);
+		else
+			next[s.containedBy].push_back(s.objectID);
+	}
+	if (!tunnelPassengers.empty())
+	{
+		std::sort(tunnelPassengers.begin(), tunnelPassengers.end());
+		for (uint32_t tid : ownedTunnels)
+			next[tid] = tunnelPassengers;
+	}
+	for (auto& group : next) std::sort(group.second.begin(), group.second.end());
+	if (next != m_passengers) {
+		m_passengers.swap(next);
+		if (TheControlBar) TheControlBar->markUIDirty(); // includes same-count replacements
+	}
+	else if (ownedUiDirty && TheControlBar)
+	{
+		TheControlBar->markUIDirty();
+	}
+
+	Net::traceStep("presentation");
+	updatePresentationStates();
+}
+
+#include "ProxyLifecycleRegression.inl"
+
+void ClientSnapshotApplier::ensureCameraOnOwnBase(const NetClient& client)
+{
+	if (!TheGameLogic || !TheTacticalView)
+		return;
+
+	const uint8_t localPlayerIdx = client.realPlayerIndex();
+	const Object* best = nullptr;
+	for (const auto& kv : m_proxies)
+	{
+		if (kv.second.ownerPlayerIndex != localPlayerIdx)
+			continue;
+		const Object* obj = TheGameLogic->findObjectByID(static_cast<ObjectID>(kv.first));
+		if (!obj || !obj->getPosition())
+			continue;
+		if (obj->isKindOf(KINDOF_COMMANDCENTER))
+		{
+			best = obj;
+			break;
+		}
+		if (!best)
+			best = obj;
+	}
+
+	if (!best)
+		return;
+
+	Coord3D pos = *best->getPosition();
+	TheTacticalView->lookAt(&pos);
+	// TheSuperHackers @bugfix QA 2026-12-19 Same sequence as GameLogic::startNewGame: without the defaults
+	// the net client kept a close-up height instead of the original (max) starting zoom.
+	TheTacticalView->initHeightForMap();
+	TheTacticalView->setAngleToDefault();
+	TheTacticalView->setPitchToDefault();
+	TheTacticalView->setZoomToDefault();
+	m_cameraPositioned = true;
+
+	std::printf("[ClientApplier] Camera positioned on own object id=%u %s @(%.1f,%.1f,%.1f)\n",
+		static_cast<unsigned>(best->getID()),
+		best->getTemplate() ? best->getTemplate()->getName().str() : "?",
+		static_cast<float>(pos.x), static_cast<float>(pos.y), static_cast<float>(pos.z));
+	std::fflush(stdout);
+}
+
+void ClientSnapshotApplier::logPeriodicStats(const NetClient& client, uint32_t serverFrame) const
+{
+	const uint8_t localPlayerIdx = client.realPlayerIndex();
+	size_t ownProxies = 0;
+	size_t ghosts = 0;
+	std::vector<const Object*> ownSample;
+	ownSample.reserve(3);
+
+	for (const NetObjectState& s : client.worldObjects())
+	{
+		auto it = m_proxies.find(s.objectID);
+		if (it == m_proxies.end())
+			continue;
+		if (it->second.isGhost)
+			++ghosts;
+		if (it->second.ownerPlayerIndex == localPlayerIdx)
+		{
+			++ownProxies;
+			if (ownSample.size() < 3u && TheGameLogic)
+			{
+				if (const Object* obj = TheGameLogic->findObjectByID(static_cast<ObjectID>(s.objectID)))
+					ownSample.push_back(obj);
+			}
+		}
+	}
+
+	// Check shroud status at first own object as a quick sanity metric.
+	int ownCellClear = -1;
+	if (!ownSample.empty() && ThePartitionManager && ThePlayerList && ThePlayerList->getLocalPlayer())
+	{
+		const Coord3D* p = ownSample[0]->getPosition();
+		if (p)
+		{
+			const CellShroudStatus cs = ThePartitionManager->getShroudStatusForPlayer(
+				ThePlayerList->getLocalPlayer()->getPlayerIndex(), p);
+			ownCellClear = (cs == CELLSHROUD_CLEAR) ? 1 : 0;
+		}
+	}
+
+	std::printf("[ClientApplier] Frame %u: proxies=%u (logicObjs=%u) own=%u ghosts=%u ownCellClear=%d ownSample:",
+		static_cast<unsigned>(serverFrame),
+		static_cast<unsigned>(m_proxies.size()),
+		TheGameLogic ? static_cast<unsigned>(TheGameLogic->getObjectCount()) : 0u,
+		static_cast<unsigned>(ownProxies),
+		static_cast<unsigned>(ghosts),
+		ownCellClear);
+	for (const Object* obj : ownSample)
+	{
+		const Coord3D* p = obj->getPosition();
+		std::printf(" [id=%u %s @(%.1f,%.1f,%.1f)]",
+			static_cast<unsigned>(obj->getID()),
+			obj->getTemplate() ? obj->getTemplate()->getName().str() : "?",
+			p ? static_cast<float>(p->x) : 0.0f,
+			p ? static_cast<float>(p->y) : 0.0f,
+			p ? static_cast<float>(p->z) : 0.0f);
+	}
+	if (ownSample.empty())
+		std::printf(" (none)");
+	std::printf("\n");
+
+	// TheSuperHackers @debug CTO 12/12/2026 Render-path diagnostics for the net client black-screen bug.
+	{
+		size_t withDrawable = 0;
+		for (const auto& kv : m_proxies)
+		{
+			if (const Object* o = TheGameLogic->findObjectByID(static_cast<ObjectID>(kv.first)))
+				if (o->getDrawable())
+					++withDrawable;
+		}
+		Coord3D viewPos;
+		viewPos.zero();
+		if (TheTacticalView)
+			viewPos = TheTacticalView->getPosition();
+		std::printf("[ClientApplier] Render diag: loadScreenRender=%d gameMode=%d drawables=%u/%u view=(%.1f,%.1f,%.1f) viewWH=%ux%u zoom=%.2f display=%ux%u inGameUI=%d shellScreens=%d\n",
+			TheGlobalData ? (int)TheGlobalData->m_loadScreenRender : -1,
+			TheGameLogic ? (int)TheGameLogic->getGameMode() : -1,
+			static_cast<unsigned>(withDrawable),
+			static_cast<unsigned>(m_proxies.size()),
+			static_cast<float>(viewPos.x), static_cast<float>(viewPos.y), static_cast<float>(viewPos.z),
+			TheTacticalView ? static_cast<unsigned>(TheTacticalView->getWidth()) : 0u,
+			TheTacticalView ? static_cast<unsigned>(TheTacticalView->getHeight()) : 0u,
+			TheTacticalView ? static_cast<float>(TheTacticalView->getZoom()) : 0.0f,
+			TheDisplay ? static_cast<unsigned>(TheDisplay->getWidth()) : 0u,
+			TheDisplay ? static_cast<unsigned>(TheDisplay->getHeight()) : 0u,
+			TheInGameUI ? 1 : 0,
+			TheShell ? (int)TheShell->getScreenCount() : -1);
+		if (TheTacticalView && TheGlobalData)
+			std::printf("[ClientApplier] Camera diag: heightAboveGround=%.1f current=%.1f maxCameraHeight=%.1f minCameraHeight=%.1f pitch=%.1f userControlled=%d\n",
+				static_cast<float>(TheTacticalView->getHeightAboveGround()),
+				static_cast<float>(TheTacticalView->getCurrentHeightAboveGround()),
+				static_cast<float>(TheGlobalData->m_maxCameraHeight),
+				static_cast<float>(TheGlobalData->m_minCameraHeight),
+				static_cast<float>(TheGlobalData->m_cameraPitch),
+				(int)TheTacticalView->isUserControlled());
+		std::printf("[ClientApplier] Pacing diag: paused=%d timeFrozen=%d gameHalted=%d logicFps=%d\n",
+			TheGameLogic ? (int)TheGameLogic->isGamePaused() : -1,
+			TheFramePacer ? (int)TheFramePacer->isTimeFrozen() : -1,
+			TheFramePacer ? (int)TheFramePacer->isGameHalted() : -1,
+			TheFramePacer ? (int)TheFramePacer->getActualLogicTimeScaleFps() : -1);
+	}
+	std::fflush(stdout);
+}
+
+} // namespace Net
