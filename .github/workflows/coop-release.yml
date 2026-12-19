@@ -27,6 +27,8 @@ jobs:
       game: "GeneralsMD"
       preset: "win32-netcode"
       tools: false
+      # The first run builds the vcpkg network libraries (~30 min) before the game.
+      timeout: 120
     secrets: inherit
 
   release:
