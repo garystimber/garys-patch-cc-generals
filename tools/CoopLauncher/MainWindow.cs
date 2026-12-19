@@ -109,6 +109,8 @@ namespace ZeroHourCoopLauncher
         private TextBlock _txtModTileSub;
         private TextBlock _txtLatestVersion;
         private Button _btnUpdate;
+        private Border _badgeUpdate;
+        private bool _checkingUpdate;
         private Updater.ReleaseInfo _latestRelease;
         private bool _updateChecked;
         private bool _updating;
@@ -343,11 +345,22 @@ namespace ZeroHourCoopLauncher
                 Padding = new Thickness(8)
             };
             var verSp = new StackPanel();
-            verSp.Children.Add(new TextBlock { Text = L.F("Version: {0}", LauncherVersion), FontSize = 13, Margin = new Thickness(0, 0, 0, 4) });
-            _txtLatestVersion = new TextBlock { FontSize = 13, Margin = new Thickness(0, 0, 0, 6), TextWrapping = TextWrapping.Wrap };
-            verSp.Children.Add(_txtLatestVersion);
-            _btnUpdate = new Button { Content = L.T("Update!"), Style = Res("GoldButton"), Height = 30, IsEnabled = false };
-            _btnUpdate.Click += async (s, e) => await RunUpdateAsync();
+            // Installed version on the left, update status badge on the right.
+            var verRow = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            verRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            verRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            verRow.Children.Add(new TextBlock { Text = L.F("Version: {0}", LauncherVersion), FontSize = 13, VerticalAlignment = VerticalAlignment.Center });
+            _txtLatestVersion = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold };
+            _badgeUpdate = new Border { BorderThickness = new Thickness(1), Padding = new Thickness(6, 2, 6, 2), Child = _txtLatestVersion };
+            Grid.SetColumn(_badgeUpdate, 1);
+            verRow.Children.Add(_badgeUpdate);
+            verSp.Children.Add(verRow);
+            _btnUpdate = new Button { Style = Res("GoldButton"), Height = 30 };
+            _btnUpdate.Click += async (s, e) =>
+            {
+                if (UpdateAvailable()) await RunUpdateAsync();
+                else await CheckForUpdatesAsync(false);
+            };
             verSp.Children.Add(_btnUpdate);
             RenderUpdateState();
             ver.Child = verSp;
@@ -755,30 +768,41 @@ namespace ZeroHourCoopLauncher
         private bool UpdateAvailable()
         {
             return _latestRelease != null && !string.IsNullOrEmpty(_latestRelease.ZipUrl) &&
-                Updater.IsNewer(_latestRelease.Tag, LauncherVersion) && !_paths.IsRepoMode;
+                Updater.IsNewer(_latestRelease.Tag, LauncherVersion) && (_previewMode || !_paths.IsRepoMode);
         }
 
+        // Badge: UP TO DATE (green) / UPDATE vX (orange) / CHECKING… / NO CONNECTION (red) / DOWNLOADING n%.
+        // Button: "Update to vX" when there is one, otherwise "Check for updates".
         private void RenderUpdateState()
         {
             if (_txtLatestVersion == null) return;
-            if (_updating)
-                _txtLatestVersion.Text = L.F("Downloading update… {0}%", _updatePct);
-            else if (!_updateChecked)
-                _txtLatestVersion.Text = L.T("Checking for updates…");
-            else if (_latestRelease == null)
-                _txtLatestVersion.Text = L.F("Latest version: {0}", "—");
-            else
-                _txtLatestVersion.Text = L.F("Latest version: {0}", _latestRelease.Tag);
-            _txtLatestVersion.ToolTip = _updateChecked && _latestRelease == null ? L.T("Could not check for updates.") :
-                (_updateChecked && !UpdateAvailable() ? L.T("You have the latest version.") : null);
-            _btnUpdate.IsEnabled = !_updating && UpdateAvailable();
+            string text;
+            Brush color;
+            if (_updating) { text = L.F("DOWNLOADING {0}%", _updatePct); color = Theme.AccentGold; }
+            else if (_checkingUpdate || !_updateChecked) { text = L.T("CHECKING…"); color = Theme.TextMuted; }
+            else if (_latestRelease == null) { text = L.T("NO CONNECTION"); color = Theme.AccentRed; }
+            else if (UpdateAvailable()) { text = L.F("UPDATE {0}", _latestRelease.Tag); color = Theme.AccentOrange; }
+            else { text = L.T("UP TO DATE"); color = Theme.AccentGreen; }
+            _txtLatestVersion.Text = text;
+            _txtLatestVersion.Foreground = color;
+            _badgeUpdate.BorderBrush = color;
+            _badgeUpdate.ToolTip = _latestRelease != null && !string.IsNullOrEmpty(_latestRelease.Tag) ? L.F("Latest version: {0}", _latestRelease.Tag)
+                : (_updateChecked && _latestRelease == null ? L.T("Could not check for updates.") : null);
+
+            bool available = !_updating && UpdateAvailable();
+            _btnUpdate.Content = available ? L.F("Update to {0}", _latestRelease.Tag) : L.T("Check for updates");
+            _btnUpdate.Style = Res(available ? "GoldPrimary" : "GoldButton");
+            _btnUpdate.IsEnabled = !_updating && !_checkingUpdate;
         }
 
         private async Task CheckForUpdatesAsync(bool askIfNewer)
         {
-            if (_previewMode) return;
+            if (_previewMode || _checkingUpdate) return;
+            _checkingUpdate = true;
+            RenderUpdateState();
             _latestRelease = await Updater.CheckLatestAsync();
             _updateChecked = true;
+            _checkingUpdate = false;
             RenderUpdateState();
             AppendLog("[Update] latest=" + (_latestRelease != null ? _latestRelease.Tag : "unknown") + " current=" + LauncherVersion);
             if (askIfNewer && UpdateAvailable())
@@ -2098,12 +2122,16 @@ namespace ZeroHourCoopLauncher
         public void SetupPreview(string state)
         {
             _previewMode = true;
+            // Previews show both update states: up to date, and an update waiting (guest).
+            _updateChecked = true;
+            _latestRelease = new Updater.ReleaseInfo { Tag = state == "guest" ? "v0.2" : LauncherVersion, ZipUrl = "preview" };
             _pollTimer.Stop();
             _discoveryTimer.Stop();
             _suppressUiEvents = true;
             bool host = state != "guest";
             _txtPlayerName.Text = host ? "Commander" : "Alex";
             _txtNickOpt.Text = _txtPlayerName.Text;
+            RenderUpdateState();
             _suppressUiEvents = false;
             _isOnlineMode = false;
             _activeServerAddr = host ? "127.0.0.1:18970" : "192.168.1.20:8088";

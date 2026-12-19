@@ -58,6 +58,13 @@ namespace ZeroHourCoopLauncher
                         return info;
                     }
                 }
+                catch (WebException ex)
+                {
+                    // 404 = the repo has no release yet: nothing newer exists, so this install is up to date.
+                    var resp = ex.Response as HttpWebResponse;
+                    if (resp != null && resp.StatusCode == HttpStatusCode.NotFound) return new ReleaseInfo { Tag = "" };
+                    return null;
+                }
                 catch { return null; }
             });
         }
