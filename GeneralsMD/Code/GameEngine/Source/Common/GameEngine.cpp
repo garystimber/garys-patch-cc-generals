@@ -1516,7 +1516,33 @@ void GameEngine::update()
 					UnsignedInt mapSize = static_cast<UnsignedInt>(ms.mapSize);
 					if (TheMapCache)
 					{
-						if (const MapMetaData* md = TheMapCache->findMap(resolvedMap))
+						const MapMetaData* md = TheMapCache->findMap(resolvedMap);
+						if (!md)
+						{
+							// TheSuperHackers @bugfix QA 2026-12-20 User maps (e.g. Contra [RANK] maps in Documents\...\Maps)
+							// arrive as the host's absolute path, which does not exist on a friend's PC. Find the same
+							// map here by its file name, preferring the one whose CRC matches the host's.
+							const char* hostPath = ms.mapName.c_str();
+							const char* hostFile = hostPath;
+							for (const char* p = hostPath; *p; ++p)
+								if (*p == '\\' || *p == '/') hostFile = p + 1;
+							const MapMetaData* byName = nullptr;
+							for (MapCache::const_iterator it = TheMapCache->begin(); it != TheMapCache->end(); ++it)
+							{
+								const char* full = it->second.m_fileName.str();
+								const char* file = full;
+								for (const char* p = full; *p; ++p)
+									if (*p == '\\' || *p == '/') file = p + 1;
+								if (_stricmp(file, hostFile) != 0)
+									continue;
+								if (mapCRC != 0u && it->second.m_CRC == mapCRC) { md = &it->second; break; }
+								if (!byName) byName = &it->second;
+							}
+							if (!md) md = byName;
+							if (md)
+								std::printf("[NetClient] Map \"%s\" found locally as \"%s\"\n", hostPath, md->m_fileName.str());
+						}
+						if (md)
 						{
 							resolvedMap = md->m_fileName;
 							if (mapCRC == 0u) mapCRC = md->m_CRC;

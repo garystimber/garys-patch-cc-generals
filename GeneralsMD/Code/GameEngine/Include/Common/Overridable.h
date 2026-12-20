@@ -94,6 +94,9 @@ class Overridable : public MemoryPoolObject
 		}
 
 		// used by ini-parsing functions to mark specific Overridables as overrides
+		// TheSuperHackers @feature QA 2026-12-20 Lets the netcode data hash skip map.ini templates (loaded per map).
+		Bool isOverride() const { return m_isOverride; }
+
 		void markAsOverride()
 		{
 			m_isOverride = true;

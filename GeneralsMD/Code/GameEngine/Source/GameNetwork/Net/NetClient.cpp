@@ -62,6 +62,11 @@ uint32_t computeDataHash(uint32_t mapCRC)
 			tmpl != nullptr;
 			tmpl = tmpl->friend_getNextTemplate())
 		{
+			// TheSuperHackers @bugfix QA 2026-12-20 Skip templates a map's map.ini created (e.g. Contra [RANK] maps add
+			// ParticleFXTestObject). The server hashes after loading the map, the client before, so counting them
+			// made every such map fail with "Data hash mismatch". Both sides load the same map.ini anyway.
+			if (tmpl->isOverride())
+				continue;
 			entries.emplace_back(static_cast<uint16_t>(tmpl->getTemplateID()), tmpl->getName().str());
 		}
 		std::sort(entries.begin(), entries.end(),

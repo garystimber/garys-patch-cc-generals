@@ -383,6 +383,12 @@ See `docs/CTO2_WORK_ORDERS.md` (WO-1 desktop launch, WO-2 in-window parity, WO-3
   unloads the mod archive from the directory tree (GenLauncher replacement). Verified locally 2026-12-20: server
   plain Contra + client with Fog/Water/Props/Control Bar Pro/Russian -> dataHash 0x3B3DDBCF on both, match ran,
   Control Bar Pro HUD + full viewport shown, camera 1.5x.
+- Contra [RANK] maps (user maps in Documents\...\Maps with map.ini defining objects, e.g. ParticleFXTestObject)
+  failed with "Data hash mismatch": the server hashes ThingTemplates after loading the map, the client before.
+  computeDataHash now skips map.ini templates (Overridable::isOverride). The client also finds a host's
+  absolute user-map path by file name (+CRC) in its own map cache. Verified locally: [RANK] Pagasa Fortress
+  ZH v1, Contra + client addons, hash 0xD1CA40EC both sides, match ran. Name fallback not live-tested
+  (server also needs the exact cache path).
 - Camera zoom-out (Options → Camera zoom-out, launcher.json "cameraScale" 1.0..2.0): launcher passes
   -cameraHeightScale; GameEngine multiplies MaxCameraHeight once, after the final (mod) GameData. Client-only.
   GenTool itself cannot load (it patches the original game.dat 1.04 in memory); most of its features are native here.
