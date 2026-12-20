@@ -165,6 +165,10 @@ namespace ZeroHourCoopLauncher
                 await RefreshServerListsAsync();
             };
             Loaded += async (s, e) => await CheckForUpdatesAsync(true);
+            // TheSuperHackers @feature QA 2026-12-20 A launcher left open all day still notices a new release (badge + Update button).
+            var updateTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(20) };
+            updateTimer.Tick += async (s, e) => await CheckForUpdatesAsync(false);
+            Loaded += (s, e) => updateTimer.Start();
 
             Closing += (s, e) =>
             {
@@ -2449,6 +2453,17 @@ namespace ZeroHourCoopLauncher
                 var updated = VdsClient.UpdatePlayerSlotAsync(addr, "friend1", "random", 0, true, "Friend").GetAwaiter().GetResult();
                 if (!updated.Lobby.Slots[1].Ready || updated.Lobby.Slots[1].Faction != "random" || updated.Lobby.Slots[1].Team != 0)
                     throw new InvalidOperationException("Random general / No team update failed");
+                // TheSuperHackers @feature QA 2026-12-20 Start spots: the host and a friend each pick one, a taken spot is refused.
+                VdsClient.ClaimSlotAsync(addr, "host1", "Host", 0, srv.AdminToken).GetAwaiter().GetResult();
+                var hostPick = VdsClient.SetStartPosAsync(addr, "host1", 2, srv.AdminToken).GetAwaiter().GetResult();
+                if (hostPick.Lobby.Slots[0].StartPos != 2) throw new InvalidOperationException("Host start spot pick failed");
+                bool taken = false;
+                try { VdsClient.SetStartPosAsync(addr, "friend1", 2).GetAwaiter().GetResult(); } catch { taken = true; }
+                if (!taken) throw new InvalidOperationException("Taken start spot should be refused");
+                var friendPick = VdsClient.SetStartPosAsync(addr, "friend1", 1).GetAwaiter().GetResult();
+                if (friendPick.Lobby.Slots[1].StartPos != 1 || friendPick.Lobby.Slots[0].StartPos != 2) throw new InvalidOperationException("Friend start spot pick failed");
+                var cleared = VdsClient.SetStartPosAsync(addr, "host1", 0, srv.AdminToken).GetAwaiter().GetResult();
+                if (cleared.Lobby.Slots[0].StartPos != 0) throw new InvalidOperationException("Start spot clear failed");
                 var renamed = VdsClient.UpdateLobbyConfigAsync(addr, srv.AdminToken, null, null, null, null, false, "Server 1").GetAwaiter().GetResult();
                 if (renamed.ServerName != "Server 1" || renamed.Lobby.AllowSpectators)
                     throw new InvalidOperationException("Rename / allow spectators failed");
