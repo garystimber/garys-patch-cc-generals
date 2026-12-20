@@ -1550,6 +1550,11 @@ void NetServerManager::extractSingleObject(const Object* obj, NetObjectState& s)
 		if (status.test(bit))
 			statusMask |= (1ull << bit);
 	}
+	static_assert(OBJECT_STATUS_COUNT <= NET_STATUS_IDLE_WORKER_BIT, "idle worker bit overlaps an object status");
+	if (obj->isKindOf(KINDOF_DOZER) && !obj->isEffectivelyDead())
+		if (const AIUpdateInterface* idleAi = obj->getAIUpdateInterface())
+			if (idleAi->isIdle())
+				statusMask |= (1ull << NET_STATUS_IDLE_WORKER_BIT);
 	s.statusBits = statusMask;
 
 	// Group 4: Model condition bits (128-bit)

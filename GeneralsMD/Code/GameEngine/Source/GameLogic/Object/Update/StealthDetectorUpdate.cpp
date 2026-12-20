@@ -51,6 +51,9 @@
 #include "Common/BitFlagsIO.h"
 #include "Common/PlayerList.h"
 #include "Common/Player.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 
 //-------------------------------------------------------------------------------------------------
@@ -318,6 +321,15 @@ UpdateSleepTime StealthDetectorUpdate::update()
 			if (data->m_IRGridParticleSysTmpl)
 			{
 				const ParticleSystemTemplate *gridTemplate = data->m_IRGridParticleSysTmpl;
+#ifdef RTS_HAS_NETCODE
+				{
+					Coord3D netGrid = *them->getPosition();
+					netGrid.z = self->getPosition()->z + 17;
+					netGrid.x -= ((Int)netGrid.x)%12;
+					netGrid.y -= ((Int)netGrid.y)%12;
+					Net::NetEventBus::captureParticle( gridTemplate->getName().str(), &netGrid, 0u, 0u );
+				}
+#endif
 				ParticleSystem *sys = TheParticleSystemManager->createParticleSystem( gridTemplate );//GRID
 				if (sys)
 				{
@@ -358,6 +370,22 @@ UpdateSleepTime StealthDetectorUpdate::update()
 	}
 
 
+#ifdef RTS_HAS_NETCODE
+	// TheSuperHackers @bugfix QA 2026-12-20 The IR ping / beacon below depends on the local player, which the dedicated
+	// server does not have. Send it to the clients; positional filtering hides it from those who cannot see the detector.
+	if ( Net::NetEventBus::isEnabled() )
+	{
+		Drawable *netDraw = self->getDrawable();
+		Coord3D netBone = {-1.66f,5.5f,15};
+		if (netDraw)
+			netDraw->getPristineBonePositions( data->m_IRParticleSysBone.str(), 0, &netBone, nullptr, 1);
+		const ParticleSystemTemplate *netPing = foundSomeone ? data->m_IRBrightParticleSysTmpl : data->m_IRParticleSysTmpl;
+		if (netPing)
+			Net::NetEventBus::captureParticle( netPing->getName().str(), &netBone, self->getID(), 0u );
+		if (data->m_IRBeaconParticleSysTmpl)
+			Net::NetEventBus::captureParticle( data->m_IRBeaconParticleSysTmpl->getName().str(), &netBone, self->getID(), 0u );
+	}
+#endif
   const Player *localPlayer = rts::getObservedOrLocalPlayer();
 
 	//Make sure the detector is visible to the local player before we add effects or sounds.

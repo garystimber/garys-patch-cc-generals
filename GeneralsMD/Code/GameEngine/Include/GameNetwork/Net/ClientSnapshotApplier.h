@@ -89,6 +89,7 @@ private:
 		uint32_t displayedSample = 0;
 		bool hasDisplayedSample = false;
 		int      visionSpiedPlayer = -1;
+		int      idleWorkerPlayer = -1; // player list this proxy sits in for the idle-worker button
 		bool     wasUnderConstruction = false;
 		uint16_t lastShroudClearingRange = 0;
 	};

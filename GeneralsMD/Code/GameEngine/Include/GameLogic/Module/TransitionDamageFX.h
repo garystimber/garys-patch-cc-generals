@@ -253,6 +253,7 @@ public:
 	virtual void onBodyDamageStateChange( const DamageInfo* damageInfo,
 																				BodyDamageType oldState,
 																				BodyDamageType newState ) override;
+	virtual void mirrorBodyDamageStateFromNet( BodyDamageType oldState, BodyDamageType newState ) override;
 
 protected:
 

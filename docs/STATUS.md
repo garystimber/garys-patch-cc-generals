@@ -461,7 +461,7 @@ Set `ZH_TICK_PROBE=1` only for `node scripts/net-team-events.cjs --no-dump`. Ins
 - DedicatedServer parses "#pos" -> GameSlot::setStartPos(pos-1). Verified: Alpine Assault #1 = top, #2 = bottom.
 - Maps without a .tga (e.g. Armored Fury) show "?" with the spots. Online VDS (manager.js) does not store startPos yet.
 
-## Unit workshop + Contra X visual fixes (Claude, 2026-12-20, uncommitted at time of writing)
+## Unit workshop + Contra X visual fixes (Claude, 2026-12-20)
 **Workshop (QA build only, compiled out of shipped exe).** `scripts/workshop.ps1 [-Mod <stage dir>] [-Map ...] [-Players human:usa_superweapon,easy:china]`
 starts a QA dedicated server (API 19110) and a windowed client (API 19111). Then `Import-Module scripts/lib/Workshop.psm1` and:
 - `Send-Ws players` - player indexes (0 neutral, 1 civilian, 2 first human, 3+ next slots).
@@ -481,5 +481,35 @@ starts a QA dedicated server (API 19110) and a windowed client (API 19111). Then
   "contained" and never woken by the W3DOverlord*Draw modules. `ClientSnapshotApplier` keeps a container->rider map,
   portable structures are never hidden as contained, and the draw modules use `OverlordRider.h`.
 
-**Still open from the 2026-12-20 Contra X report:** idle-worker button, heal/hacker animations, stealth look, full
-per-unit particle/animation inventory.
+**Fixed later the same day (verified in the workshop on the client):**
+- Idle-worker button: proxies run no AI, so the list stayed empty. The server sets snapshot status bit 63
+  (`NET_STATUS_IDLE_WORKER_BIT`) for idle dozers/workers; the client fills `InGameUI` idle workers from it. Button
+  lights up, cycles through idle workers, greys out when they are busy.
+- Floating world text ('+$N' / '-$N' from hackers, supply docks, oil, crates, Cash Hack) was never sent: the server now
+  sends it as a positional TEXT event with the color; clients call `InGameUI::addFloatingText`.
+- Heal icon over healed units: the client marks the body's healing timestamp when health rises (`mirrorHealingFromNet`).
+- Logic-created particle systems are sent as FX events named `PS:<template>` (`NetEventBus::captureParticle`):
+  AutoHeal pulse particles and the hacker 'disable building' binary-data effect on the target.
+- Stealth look: StealthUpdate::update (opacity pulse) never ran on the client, so stealthed units stayed fully opaque
+  for their owner. `StealthUpdate::presentationPulse` now runs from `Drawable::updateDrawable` on the client.
+
+**Logic-created particles mirrored to clients (18c667f):** TransitionDamageFX smoke/sparks (damage state from snapshots), EMP sparks,
+stealth-detector IR grid/ping/beacon, Chinook rotor wash, repair-drone welding, helicopter death trail, BoneFX building fire
+(tracked "PS!" events, stopped with "PS-" on repair), structure topple dust. Verified in workshop: damaged medic smoke, EMP sparks on
+Battlemasters, Listening Outpost IR flash, Comanche death trail, speaker-tower topple dust, drone welding. Aura rings: no Contra X object
+uses RadiusParticleSystemName, nothing to do. Per-system inventory: `docs/CONTRA_VISUAL_INVENTORY.md`.
+
+**Containers + object upgrades (f07c2a6):** occupancy pips over own bunkers/transports come from mirrored passengers (client proxies hold
+none), Overlord-style hosts show their rider's pips. Object-upgrade buttons on clients ignore upgrade modules that already fire on current
+masks (m_upgradeExecuted never set on proxies) and the command card refreshes when an object upgrade lands. Verified: bunker 3/6, APC 3/8;
+four Centurions buying Battle Mechanic as a group get one drone each, buttons coloured-disabled like the original.
+
+**Super units checked in workshop (2026-12-20), all fire, deal damage and render on the client:** Tank SuperOverlord, Nuke SuperNukeCannon,
+Flame TB Mortar, Infantry Battle Fortress (fires only with passengers, like the original; propaganda ring shows), SupW MARP and Saturn,
+AirF SuperBomber, Laser Penetrator, Assault Tank Destroyer, Demo Nuke Bomb Truck (nuke FX shows), Stealth Sniper Tank, Toxin Cobra,
+Cyborg Seraphim/Widow/Nemesis/Fafnir/Cyborg Commando, Boss Desert Cruiser/Leo Mech. Heroes: Black Lotus capture building, disable vehicle
+(binary FX shows), steal cash (-$200/$200 texts, money moves); Burton timed charges destroy a barracks; Jarmen Kell parasite TNT and
+navigating parasite missile attach (dome FX). Not tested: Kell Ambush/GPS Scrambler, every superweapon power.
+
+**Still open:** post-match score screen (server must send ScoreKeeper totals; deferred by user), rare particle modules (Particle Uplink,
+Firestorm, WaveGuide, FlightDeck).

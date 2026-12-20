@@ -149,6 +149,9 @@ struct PowerTimer {
     }
 };
 static constexpr unsigned MAX_POWER_TIMERS=256;
+// TheSuperHackers @feature QA 2026-12-20 Status bit 63 is not an ObjectStatus: the server sets it for an idle dozer/worker
+// (DozerPrimaryIdleState) so the client can fill the idle-worker button.
+static constexpr unsigned NET_STATUS_IDLE_WORKER_BIT=63;
 // TheSuperHackers @feature QA 2026-12-19 Reserved PowerTimer ids carrying an OCLUpdate countdown (Supply Drop Zone
 // "next drop in"): readyFrame holds the next creation frame / the timer start frame. Real special power ids are small.
 static constexpr uint32_t OCL_TIMER_NEXT_ID=0xFFFFFFF0u;

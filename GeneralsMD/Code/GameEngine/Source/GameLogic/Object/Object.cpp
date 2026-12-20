@@ -4613,6 +4613,13 @@ Bool Object::affectedByUpgrade( const UpgradeTemplate *upgradeT ) const
 	const UpgradeMaskType& playerMask = getControllingPlayer()->getCompletedUpgradeMask();
 	UpgradeMaskType maskToCheck = playerMask;
 	maskToCheck.set( objectMask );
+#ifdef RTS_HAS_NETCODE
+	// TheSuperHackers @bugfix QA 2026-12-20 Netcode client proxies never execute upgrade modules, so m_upgradeExecuted stays
+	// false. A module that already fires on the current masks has run on the server: only count the new upgrade
+	// if it is what triggers the module (drone buttons stayed lit for a group after buying).
+	const Bool netMirror = TheGlobalData->m_connectAddr.isNotEmpty();
+	const UpgradeMaskType maskWithoutNew = maskToCheck;
+#endif
 	maskToCheck.set( upgradeT->getUpgradeMask() );
 
 	// We need to add in all of the already owned upgrades to handle "AND" requiring upgrades.
@@ -4626,6 +4633,10 @@ Bool Object::affectedByUpgrade( const UpgradeTemplate *upgradeT ) const
 
 		if( upgrade->wouldUpgrade( maskToCheck ) )
 		{
+#ifdef RTS_HAS_NETCODE
+			if( netMirror && maskWithoutNew.any() && upgrade->wouldUpgrade( maskWithoutNew ) )
+				continue;
+#endif
 			// if any of my many upgrade modules would execute in response to this flag, say yes.
 			return TRUE;
 		}

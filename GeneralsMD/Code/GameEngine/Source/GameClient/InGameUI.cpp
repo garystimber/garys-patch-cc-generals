@@ -5554,6 +5554,16 @@ void InGameUI::buildRegion( const ICoord2D *anchor, const ICoord2D *dest, IRegio
 //-------------------------------------------------------------------------------------------------
 void InGameUI::addFloatingText(const UnicodeString& text,const Coord3D *pos, Color color)
 {
+#ifdef RTS_HAS_NETCODE
+	// TheSuperHackers @bugfix QA 2026-12-20 The dedicated server draws nothing: send the text to the clients.
+	if (Net::NetEventBus::isEnabled() && pos != nullptr && !text.isEmpty())
+	{
+		AsciiString ascii;
+		ascii.translate(text);
+		Net::NetEventBus::captureFloatingText(ascii.str(), pos, static_cast<uint32_t>(color));
+		return;
+	}
+#endif
 	if( TheGameLogic->getDrawIconUI() )
 	{
 		FloatingTextData *newFTD = newInstance( FloatingTextData );

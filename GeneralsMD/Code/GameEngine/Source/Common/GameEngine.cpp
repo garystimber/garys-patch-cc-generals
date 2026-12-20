@@ -98,6 +98,7 @@
 #include "GameClient/Shell.h"
 #include "GameClient/GameText.h"
 #include "GameClient/ParticleSys.h"
+#include <unordered_map>
 #include "GameClient/Water.h"
 #include "GameClient/TerrainRoads.h"
 #include "GameClient/MetaEvent.h"
@@ -955,6 +956,9 @@ DECLARE_PERF_TIMER(GameEngine_update)
  * Update the game engine by updating the GameClient and GameLogic singletons.
  */
 #ifdef RTS_HAS_NETCODE
+// TheSuperHackers @bugfix QA 2026-12-20 Particle systems from "PS!" events, per server object, until a "PS-" event.
+static std::unordered_map<uint32_t, std::vector<ParticleSystemID>> s_netTrackedParticles;
+
 static void playNetworkEvents(Net::NetClient& client, double frame)
 {
 	Net::NetEvent ev;
@@ -1035,6 +1039,38 @@ static void playNetworkEvents(Net::NetClient& client, double frame)
 			}
 			break;
 		case Net::NetEventKind::FX:
+			// TheSuperHackers @bugfix QA 2026-12-20 Logic-created particle systems (see NetEventBus::captureParticle).
+			if (name.compare(0, 3, "PS-") == 0)
+			{
+				auto tracked = s_netTrackedParticles.find(ev.objectId);
+				if (tracked != s_netTrackedParticles.end())
+				{
+					if (TheParticleSystemManager)
+						for (ParticleSystemID id : tracked->second)
+							TheParticleSystemManager->destroyParticleSystemByID(id);
+					s_netTrackedParticles.erase(tracked);
+				}
+				break;
+			}
+			if (name.compare(0, 3, "PS:") == 0 || name.compare(0, 3, "PS!") == 0)
+			{
+				const ParticleSystemTemplate* tmpl = TheParticleSystemManager ? TheParticleSystemManager->findTemplate(AsciiString(name.c_str() + 3)) : nullptr;
+				const Object* attach = (ev.hasObjectId && TheGameLogic) ? TheGameLogic->findObjectByID(static_cast<ObjectID>(ev.objectId)) : nullptr;
+				if (tmpl && ev.hasPosition && (attach || !ev.hasObjectId))
+				{
+					if (ParticleSystem* sys = TheParticleSystemManager->createParticleSystem(tmpl))
+					{
+						if (attach)
+							sys->attachToObject(attach);
+						sys->setPosition(&pos);
+						if (ev.hasSecondaryId)
+							sys->setSystemLifetime(ev.secondaryId);
+						if (attach && name[2] == '!')
+							s_netTrackedParticles[ev.objectId].push_back(sys->getSystemID());
+					}
+				}
+				break;
+			}
 			if (TheFXListStore && origin)
 				FXList::doFXPos(TheFXListStore->findFXList(name.c_str()),origin);
 			break;
@@ -1114,7 +1150,10 @@ static void playNetworkEvents(Net::NetClient& client, double frame)
 				Bool found = FALSE;
 				if (TheGameText && name.find(':') != std::string::npos) text = TheGameText->fetch(name.c_str(),&found);
 				if (!found) text.translate(name.c_str());
-				TheInGameUI->messageNoFormat(text);
+				if (ev.hasPosition)
+					TheInGameUI->addFloatingText(text, &pos, static_cast<Color>(ev.hasSecondaryId ? ev.secondaryId : 0xFFFFFFFFu));
+				else
+					TheInGameUI->messageNoFormat(text);
 			}
 			break;
 		}

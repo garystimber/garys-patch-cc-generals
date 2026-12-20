@@ -428,6 +428,45 @@ void TransitionDamageFX::onBodyDamageStateChange( const DamageInfo* damageInfo,
 }
 
 // ------------------------------------------------------------------------------------------------
+void TransitionDamageFX::mirrorBodyDamageStateFromNet( BodyDamageType oldState, BodyDamageType newState )
+{
+	Drawable *draw = getObject()->getDrawable();
+	const TransitionDamageFXModuleData *modData = getTransitionDamageFXModuleData();
+
+	for( BodyDamageType s = BODY_PRISTINE; s < BODYDAMAGETYPE_COUNT; s = (BodyDamageType)(s + 1) )
+	{
+		if( s == newState )
+			continue;
+		for( Int i = 0; i < DAMAGE_MODULE_MAX_FX; i++ )
+		{
+			if( m_particleSystemID[ s ][ i ] != INVALID_PARTICLE_SYSTEM_ID )
+			{
+				TheParticleSystemManager->destroyParticleSystemByID( m_particleSystemID[ s ][ i ] );
+				m_particleSystemID[ s ][ i ] = INVALID_PARTICLE_SYSTEM_ID;
+			}
+		}
+	}
+
+	if( !IS_CONDITION_WORSE( newState, oldState ) )
+		return;
+
+	for( Int i = 0; i < DAMAGE_MODULE_MAX_FX; i++ )
+	{
+		const ParticleSystemTemplate *pSystemT = modData->m_particleSystem[ newState ][ i ].particleSysTemplate;
+		if( pSystemT == nullptr || m_particleSystemID[ newState ][ i ] != INVALID_PARTICLE_SYSTEM_ID )
+			continue;
+		ParticleSystem* pSystem = TheParticleSystemManager->createParticleSystem( pSystemT );
+		if( pSystem )
+		{
+			Coord3D pos = getLocalEffectPos( &modData->m_particleSystem[ newState ][ i ].locInfo, draw, ClientRandomValueClass() );
+			pSystem->setPosition( &pos );
+			pSystem->attachToObject( getObject() );
+			m_particleSystemID[ newState ][ i ] = pSystem->getSystemID();
+		}
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
 /** CRC */
 // ------------------------------------------------------------------------------------------------
 void TransitionDamageFX::crc( Xfer *xfer )

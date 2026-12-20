@@ -66,6 +66,9 @@
 #include "GameLogic/Module/StickyBombUpdate.h"
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/Module/ContainModule.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 #include <Utility/algorithm_adapter.h>
 
@@ -1445,6 +1448,13 @@ void SpecialAbilityUpdate::triggerAbilityEffect()
             sys->setSystemLifetime( data->m_effectDuration * durationInterleaveFactor ); //lifetime of the system, not the particles
 
           }
+#ifdef RTS_HAS_NETCODE
+          {
+            Coord3D netOffs = {0,0,0};
+            target->getGeometryInfo().makeRandomOffsetWithinFootprint( netOffs, ClientRandomValueClass() );
+            Net::NetEventBus::captureParticle( tmp->getName().str(), &netOffs, target->getID(), data->m_effectDuration * durationInterleaveFactor );
+          }
+#endif
         }
       }
       break;

@@ -44,6 +44,9 @@
 #include "GameClient/Drawable.h"
 #include "GameLogic/Module/BoneFXUpdate.h"
 #include "GameLogic/Module/BoneFXDamage.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 const Int MAX_IDX = 32;
 
@@ -441,6 +444,11 @@ void BoneFXUpdate::doParticleSystemAtBone(const ParticleSystemTemplate *particle
 	if( lastDamageInfo && getDamageTypeFlag( d->m_damageParticleTypes, lastDamageInfo->in.m_damageType ) == FALSE )
 		return;
 
+#ifdef RTS_HAS_NETCODE
+	// TheSuperHackers @bugfix QA 2026-12-20 Building damage fire/smoke for netcode clients, stopped by killRunningParticleSystems.
+	if (particleSystemTemplate && Net::NetEventBus::isEnabled())
+		Net::NetEventBus::captureParticle(particleSystemTemplate->getName().str(), bonePosition, getObject()->getID(), 0u, true);
+#endif
 	ParticleSystem *psys = TheParticleSystemManager->createParticleSystem(particleSystemTemplate);
 	if (psys != nullptr)
 	{
@@ -481,6 +489,10 @@ void BoneFXUpdate::computeNextLogicFXTime(const BaseBoneListInfo *info, Int &nex
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 void BoneFXUpdate::killRunningParticleSystems() {
+#ifdef RTS_HAS_NETCODE
+	if (Net::NetEventBus::isEnabled())
+		Net::NetEventBus::captureParticleStop(getObject()->getID());
+#endif
 	for (std::vector<ParticleSystemID>::iterator it = m_particleSystemIDs.begin(); it != m_particleSystemIDs.end(); ++it)
 	{
 		ParticleSystem *sys = TheParticleSystemManager->findParticleSystem(*it);

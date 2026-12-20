@@ -50,6 +50,9 @@ public:
 	virtual void onBodyDamageStateChange( const DamageInfo* damageInfo,
 																				BodyDamageType oldState,
 																				BodyDamageType newState) = 0;  ///< state change callback
+	// TheSuperHackers @bugfix QA 2026-12-20 Netcode client: the mirrored health crossed a damage state. Only the
+	// client-side presentation (attached particle systems) runs here; FX lists and OCLs come from the server.
+	virtual void mirrorBodyDamageStateFromNet( BodyDamageType oldState, BodyDamageType newState ) { }
 
 };
 

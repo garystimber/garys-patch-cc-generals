@@ -49,6 +49,9 @@
 #include "GameLogic/Module/EjectPilotDie.h"
 #include "GameLogic/Module/HelicopterSlowDeathUpdate.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // Helicopter slow death update module data ///////////////////////////////////////////////////////
@@ -228,6 +231,19 @@ void HelicopterSlowDeathBehavior::beginSlowDeath( const DamageInfo *damageInfo )
 	locomotor->setMaxLift( -TheGlobalData->m_gravity * (1.0f - modData->m_fallHowFast) );
 	locomotor->setMaxBraking( modData->m_maxBraking );
 
+#ifdef RTS_HAS_NETCODE
+	if( Net::NetEventBus::isEnabled() && modData->m_attachParticleSystem )
+	{
+		Coord3D netPos = modData->m_attachParticleLoc;
+		if( modData->m_attachParticleBone.isEmpty() == FALSE )
+		{
+			netPos.zero();
+			if( Drawable *netDraw = getObject()->getDrawable() )
+				netDraw->getPristineBonePositions( modData->m_attachParticleBone.str(), 0, &netPos, nullptr, 1 );
+		}
+		Net::NetEventBus::captureParticle( modData->m_attachParticleSystem->getName().str(), &netPos, getObject()->getID(), 0u );
+	}
+#endif
 	// attach particle system to bone if present
 	ParticleSystem *pSys = TheParticleSystemManager->createParticleSystem( modData->m_attachParticleSystem );
 	if( pSys )

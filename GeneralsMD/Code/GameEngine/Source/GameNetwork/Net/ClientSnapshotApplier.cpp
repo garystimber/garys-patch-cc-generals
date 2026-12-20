@@ -46,6 +46,7 @@
 #include "GameClient/View.h"
 #include "GameClient/Display.h"
 #include "GameClient/InGameUI.h"
+#include "GameLogic/Module/DamageModule.h"
 #include "GameClient/Shell.h"
 #include "Common/GlobalData.h"
 #include "Common/FramePacer.h"
@@ -376,16 +377,31 @@ void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, cons
 	// Group 2: Health
 	if (BodyModuleInterface* body = obj->getBodyModule())
 	{
+		bool maxChanged = false;
 		const Real targetMax = dequantizeHealth(state.maxHealth);
 		if (targetMax >= 1.0f && std::fabs(body->getMaxHealth() - targetMax) > 0.5f)
 		{
+			maxChanged = true;
 			body->setMaxHealth(targetMax, SAME_CURRENTHEALTH);
 		}
+		const BodyDamageType oldDamageState = isNew ? BODY_PRISTINE : body->getDamageState();
 		const Real targetHp = dequantizeHealth(state.health);
 		const Real delta = targetHp - body->getHealth();
 		if (std::fabs(delta) > 0.5f)
 		{
 			body->internalChangeHealth(delta);
+			if (delta > 0.0f && !isNew && !maxChanged && !wantUnderConstStatus)
+				body->mirrorHealingFromNet();
+		}
+		// TheSuperHackers @bugfix QA 2026-12-20 Damage-state particles (TransitionDamageFX smoke/sparks) only start from
+		// attemptDamage, which never runs on the client.
+		const BodyDamageType newDamageState = body->getDamageState();
+		if (newDamageState != oldDamageState && !obj->isEffectivelyDead() &&
+			(!wantUnderConstStatus || newDamageState < oldDamageState))
+		{
+			for (BehaviorModule** m = obj->getBehaviorModules(); m && *m; ++m)
+				if (DamageModuleInterface* d = (*m)->getDamage())
+					d->mirrorBodyDamageStateFromNet(oldDamageState, newDamageState);
 		}
 		if (!isNew && hadUnderConstStatus && !wantUnderConstStatus)
 		{
@@ -459,7 +475,13 @@ void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, cons
 	UpgradeMaskType completed;
 	completed.clear();
 	for (auto idx : state.objectUpgrades) completed.set(idx);
-	obj->setPresentationUpgrades(completed);
+	// TheSuperHackers @bugfix QA 2026-12-20 Refresh the command card when an object upgrade lands (drone buttons stayed lit).
+	if (!(completed == obj->getObjectCompletedUpgradeMask()))
+	{
+		obj->setPresentationUpgrades(completed);
+		if (TheControlBar && obj->getDrawable() && obj->getDrawable()->isSelected())
+			TheControlBar->markUIDirty();
+	}
 
 	// Group 7: Veterancy (no audio/FX feedback on client proxy sync)
 	if (ExperienceTracker* et = obj->getExperienceTracker())
@@ -530,6 +552,26 @@ void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, cons
 		{
 			if (spu->doesSpecialPowerHaveOverridableDestination())
 				spu->mirrorOverridableActive(mirrorOverride);
+		}
+	}
+
+	// TheSuperHackers @bugfix QA 2026-12-20 Proxies run no AI, so DozerPrimaryIdleState never fills the idle-worker
+	// button on the client. The server marks idle dozers/workers with NET_STATUS_IDLE_WORKER_BIT.
+	if (TheInGameUI && obj->isKindOf(KINDOF_DOZER))
+	{
+		const Player* controller = obj->getControllingPlayer();
+		const int idlePlayer = (!state.isGhost && controller && !obj->isEffectivelyDead() &&
+			(state.statusBits & (1ull << NET_STATUS_IDLE_WORKER_BIT))) ? controller->getPlayerIndex() : -1;
+		// Player::becomingTeamMember also adds a fresh proxy whose unticked AI reports idle; clear that too.
+		if (idlePlayer < 0 && controller)
+			TheInGameUI->removeIdleWorker(obj, controller->getPlayerIndex());
+		if (rec.idleWorkerPlayer != idlePlayer)
+		{
+			if (rec.idleWorkerPlayer >= 0)
+				TheInGameUI->removeIdleWorker(obj, rec.idleWorkerPlayer);
+			if (idlePlayer >= 0)
+				TheInGameUI->addIdleWorker(obj);
+			rec.idleWorkerPlayer = idlePlayer;
 		}
 	}
 }
@@ -779,8 +821,8 @@ void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs
 					obj->setVisionSpied(FALSE, it->second.visionSpiedPlayer);
 					it->second.visionSpiedPlayer = -1;
 				}
-				if (TheInGameUI && obj->getControllingPlayer())
-					TheInGameUI->removeIdleWorker(obj, obj->getControllingPlayer()->getPlayerIndex());
+				if (TheInGameUI && it->second.idleWorkerPlayer >= 0)
+					TheInGameUI->removeIdleWorker(obj, it->second.idleWorkerPlayer);
 				TheGameLogic->destroyObject(obj);
 			}
 			m_proxies.erase(it);
@@ -894,8 +936,8 @@ void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs
 					obj->setVisionSpied(FALSE, it->second.visionSpiedPlayer);
 					it->second.visionSpiedPlayer = -1;
 				}
-				if (TheInGameUI && obj->getControllingPlayer())
-					TheInGameUI->removeIdleWorker(obj, obj->getControllingPlayer()->getPlayerIndex());
+				if (TheInGameUI && it->second.idleWorkerPlayer >= 0)
+					TheInGameUI->removeIdleWorker(obj, it->second.idleWorkerPlayer);
 				TheGameLogic->destroyObject(obj);
 			}
 			it = m_proxies.erase(it);

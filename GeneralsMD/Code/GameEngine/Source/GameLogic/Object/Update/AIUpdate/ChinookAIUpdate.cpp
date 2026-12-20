@@ -49,6 +49,9 @@
 #include "GameLogic/Module/ChinookAIUpdate.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/PartitionManager.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 const Real BIGNUM = 99999.0f;
 
@@ -1184,6 +1187,19 @@ UpdateSleepTime ChinookAIUpdate::update()
 
 
 
+#ifdef RTS_HAS_NETCODE
+  // TheSuperHackers @bugfix QA 2026-12-20 Rotor wash for netcode clients (the dedicated server has no local player).
+  if ( Net::NetEventBus::isEnabled() &&
+       ( m_flightStatus == CHINOOK_LANDING || m_flightStatus == CHINOOK_TAKING_OFF || m_flightStatus == CHINOOK_LANDED ) )
+  {
+    Coord3D netPos = *getObject()->getPosition();
+    Real netElevation = netPos.z;
+    netPos.z = TheTerrainLogic->getGroundHeight( netPos.x, netPos.y ) + 3.0f;
+    netElevation -= netPos.z;
+    if ( GameClientRandomValueReal( 0.0f, netElevation ) < 5.0f )
+      Net::NetEventBus::captureParticle( getChinookAIUpdateModuleData()->m_rotorWashParticleSystem.str(), &netPos, 0u, 0u );
+  }
+#endif
   // Just a handy spot to handle that groovy client effect of the rotor wash
   const Int playerIndex = rts::getObservedOrLocalPlayer()->getPlayerIndex();
 

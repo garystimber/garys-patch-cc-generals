@@ -167,6 +167,28 @@ void NetEventBus::captureText(const char* text, NetEventAudience defaultAudience
 	pushEvent(NetEventKind::TEXT, text, nullptr, 0u, 0u, defaultAudience, defaultPlayer);
 }
 
+void NetEventBus::captureFloatingText(const char* text, const Coord3D* pos, uint32_t color)
+{
+	if (pos == nullptr)
+		return;
+	pushEvent(NetEventKind::TEXT, text, pos, 0u, color != 0u ? color : 0xFFFFFFFFu, NetEventAudience::POSITIONAL, 0);
+}
+
+void NetEventBus::captureParticle(const char* templateName, const Coord3D* pos, uint32_t attachId, uint32_t lifetimeFrames, bool tracked)
+{
+	if (!g_enabled || templateName == nullptr || templateName[0] == '\0' || pos == nullptr)
+		return;
+	std::string name((tracked && attachId != 0u) ? "PS!" : "PS:");
+	name += templateName;
+	pushEvent(NetEventKind::FX, name.c_str(), pos, attachId, lifetimeFrames, NetEventAudience::POSITIONAL, 0);
+}
+
+void NetEventBus::captureParticleStop(uint32_t attachId)
+{
+	if (attachId != 0u)
+		pushEvent(NetEventKind::FX, "PS-", nullptr, attachId, 0u, NetEventAudience::POSITIONAL, 0);
+}
+
 void NetEventBus::drainEvents(std::vector<CapturedNetEvent>& outEvents)
 {
 	outEvents.clear();

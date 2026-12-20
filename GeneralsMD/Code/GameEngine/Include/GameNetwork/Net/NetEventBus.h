@@ -55,6 +55,15 @@ public:
 	static void captureEva(const char* name, NetEventAudience defaultAudience, int defaultPlayer);
 	static void captureRadar(const char* name, const Coord3D* pos, NetEventAudience defaultAudience, int defaultPlayer);
 	static void captureText(const char* text, NetEventAudience defaultAudience, int defaultPlayer);
+	// TheSuperHackers @bugfix QA 2026-12-20 World floating text ('+$N' from hackers, supply docks, oil, crates): a TEXT event
+	// with a position and the color in secondaryId. Clients draw it with InGameUI::addFloatingText.
+	static void captureFloatingText(const char* text, const Coord3D* pos, uint32_t color);
+	// TheSuperHackers @bugfix QA 2026-12-20 Particle systems that game logic creates directly (heal pulses, hacker disable
+	// sparks): an FX event named "PS:<template>". With attachId the position is the offset from that object;
+	// lifetimeFrames 0 keeps the template lifetime.
+	// tracked: the client remembers the system under attachId until captureParticleStop(attachId) ("PS!" prefix).
+	static void captureParticle(const char* templateName, const Coord3D* pos, uint32_t attachId, uint32_t lifetimeFrames, bool tracked = false);
+	static void captureParticleStop(uint32_t attachId);
 
 	static void drainEvents(std::vector<CapturedNetEvent>& outEvents);
 	static const NetStringTable& getStringTable();

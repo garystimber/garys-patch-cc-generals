@@ -49,6 +49,9 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/SlavedUpdate.h"
 #include "GameLogic/Weapon.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 
 #define STRAY_MULTIPLIER 2.0f // Multiplier from stating diestance from tunnel, to max distance from
@@ -621,6 +624,17 @@ void SlavedUpdate::setRepairState( RepairStates repairState )
 				//Make sparks!
 				if( !data->m_weldingSysName.isEmpty() )
 				{
+#ifdef RTS_HAS_NETCODE
+					if ( Net::NetEventBus::isEnabled() )
+					{
+						Coord3D netPos;
+						if( draw && draw->getPristineBonePositions( data->m_weldingFXBone.str(), 0, &netPos, nullptr, 1 ) )
+							netPos.add( *obj->getPosition() );
+						else
+							netPos.set( *obj->getPosition() );
+						Net::NetEventBus::captureParticle( data->m_weldingSysName.str(), &netPos, 0u, 0u );
+					}
+#endif
 					const ParticleSystemTemplate *tmp = TheParticleSystemManager->findTemplate( data->m_weldingSysName );
 					ParticleSystem *weldingSys = TheParticleSystemManager->createParticleSystem(tmp);
 					if( weldingSys )

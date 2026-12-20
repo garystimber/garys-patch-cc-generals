@@ -152,6 +152,8 @@ protected:
 public:
 	// TheSuperHackers @feature QA 2026-12-19 Net client: compute the look from mirrored status bits (update() never runs there).
 	StealthLookType calcStealthLookForPresentation(const Player* player) { return calcStealthedStatusForPlayer(getObject(), player); }
+	// TheSuperHackers @bugfix QA 2026-12-20 Netcode client: the opacity pulse of StealthUpdate::update, per render frame.
+	void presentationPulse(Drawable* draw, Real timeScale);
 protected:
 	Bool canDisguise() const { return getStealthUpdateModuleData()->m_teamDisguised; }
 	Real getRevealDistanceFromTarget() const { return getStealthUpdateModuleData()->m_revealDistanceFromTarget; }

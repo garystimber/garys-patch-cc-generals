@@ -455,6 +455,20 @@ Real StealthUpdate::getFriendlyOpacity() const
 
 //=============================================================================
 // indicate how the given unit is "stealthed" with respect to a given player.
+void StealthUpdate::presentationPulse(Drawable* draw, Real timeScale)
+{
+	if (draw == nullptr)
+		return;
+	if (getObject()->isKindOf(KINDOF_MINE))
+	{
+		draw->setEffectiveOpacity( 0.0f, 0.0f );
+		return;
+	}
+	draw->setEffectiveOpacity( 0.5f + ( Sin( m_pulsePhase ) * 0.5f ) );
+	m_pulsePhase += m_pulsePhaseRate * timeScale;
+}
+
+//-------------------------------------------------------------------------------------------------
 StealthLookType StealthUpdate::calcStealthedStatusForPlayer(const Object* obj, const Player* player)
 {
 	/*

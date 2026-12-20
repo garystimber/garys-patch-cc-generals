@@ -46,6 +46,9 @@
 #include "GameClient/Drawable.h"
 #include "Common/KindOf.h"
 #include "GameClient/ParticleSys.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 
 
@@ -340,6 +343,14 @@ void EMPUpdate::doDisableAttack()
 							sys->setSystemLifetime(MAX(0, data->m_disabledDuration - 30));
 							sys->setInitialDelay(GameClientRandomValue(1,100));
 						}
+#ifdef RTS_HAS_NETCODE
+						{
+							Coord3D netOffs = {0,0,0};
+							curVictim->getGeometryInfo().makeRandomOffsetWithinFootprint( netOffs, ClientRandomValueClass() );
+							netOffs.z = GameClientRandomValue(3, victimHeight);
+							Net::NetEventBus::captureParticle( tmp->getName().str(), &netOffs, curVictim->getID(), (UnsignedInt)MAX(0, data->m_disabledDuration - 30) );
+						}
+#endif
 					}
 				}
 			}

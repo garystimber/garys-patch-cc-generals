@@ -46,6 +46,9 @@
 #include "GameLogic/Weapon.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/InGameUI.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 
 
@@ -486,6 +489,14 @@ void StructureToppleUpdate::doToppleDelayBurstFX()
 
 		for (std::vector<FXBoneInfo>::const_iterator it = d->fxbones.begin(); it != d->fxbones.end(); ++it)
 		{
+#ifdef RTS_HAS_NETCODE
+			if (it->particleSystemTemplate && Net::NetEventBus::isEnabled())
+			{
+				Coord3D netPos;
+				if (drawable && drawable->getPristineBonePositions(it->boneName.str(), 0, &netPos, nullptr, 1) == 1)
+					Net::NetEventBus::captureParticle(it->particleSystemTemplate->getName().str(), &netPos, building->getID(), 0u);
+			}
+#endif
 			ParticleSystem *sys = TheParticleSystemManager->createParticleSystem(it->particleSystemTemplate);
 			if (sys != nullptr)
 			{

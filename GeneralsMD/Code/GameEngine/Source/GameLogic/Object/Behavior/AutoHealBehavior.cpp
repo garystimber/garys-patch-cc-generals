@@ -43,6 +43,9 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 
 //-------------------------------------------------------------------------------------------------
@@ -299,6 +302,10 @@ void AutoHealBehavior::pulseHealObject( Object *obj )
 		obj->attemptHealingFromSoleBenefactor( data->m_healingAmount, getObject(), data->m_healingDelay );
 
 
+#ifdef RTS_HAS_NETCODE
+	if (data->m_unitHealPulseParticleSystemTmpl)
+		Net::NetEventBus::captureParticle(data->m_unitHealPulseParticleSystemTmpl->getName().str(), obj->getPosition(), 0u, 0u);
+#endif
 	ParticleSystem *system = TheParticleSystemManager->createParticleSystem( data->m_unitHealPulseParticleSystemTmpl );
 	if( system )
 	{

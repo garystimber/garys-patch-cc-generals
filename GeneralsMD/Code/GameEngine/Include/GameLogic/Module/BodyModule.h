@@ -170,6 +170,8 @@ public:
 	virtual const DamageInfo *getLastDamageInfo() const = 0;
 	virtual const UnsignedInt *getLastDamageTimestamp() const = 0;
 	virtual const UnsignedInt *getLastHealingTimestamp() const = 0;
+	// TheSuperHackers @bugfix QA 2026-12-20 Netcode client: the server healed this body, so show the heal icon.
+	virtual void mirrorHealingFromNet() {}
 	virtual ObjectID getClearableLastAttacker() const = 0;
 	virtual void clearLastAttacker() = 0;
 	virtual Bool getFrontCrushed() const = 0;

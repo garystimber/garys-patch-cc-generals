@@ -1290,6 +1290,16 @@ void Drawable::updateDrawable(Real timeScale)
 	if (m_selectionFlashEnvelope)
 		m_selectionFlashEnvelope->update(); // selection flashing
 
+#ifdef RTS_HAS_NETCODE
+	// TheSuperHackers @bugfix QA 2026-12-20 StealthUpdate::update never runs on a netcode client, so the stealth
+	// opacity (and its pulse) never left 1.0 and stealthed units looked fully visible to their owner.
+	if (obj && TheGlobalData->m_connectAddr.isNotEmpty())
+	{
+		if (StealthUpdate* stealth = obj->getStealth())
+			stealth->presentationPulse(this, timeScale);
+	}
+#endif
+
 	//If we have an ambient sound, and we aren't currently playing it, attempt to play it now.
   // However, if the attached sound is a one-shot (non-looping) sound, don't restart it -- only
   // start it ONCE. The problem is, looping sounds need to keep being restarted. Why? Because
@@ -2925,6 +2935,22 @@ void Drawable::drawContained( const IRegion2D *healthBarRegion )
 	ContainModuleInterface* container = obj->getContain();
 	if (!container)
 		return;
+#ifdef RTS_HAS_NETCODE
+	// TheSuperHackers @bugfix QA 2026-12-20 Netcode client proxies never hold passengers (no logic runs), so count
+	// the mirrored passengers from snapshots instead. An Overlord-style container shows its rider's (bunker) pips.
+	Object* pipOwner = const_cast<Object*>(obj);
+	bool netMirror = false;
+	if (TheGlobalData->m_connectAddr.isNotEmpty() && Net::ClientSnapshotApplier::instance().isProxy(static_cast<uint32_t>(obj->getID())))
+	{
+		netMirror = true;
+		Object* rider = Net::ClientSnapshotApplier::instance().displayRiderOf(obj);
+		if (rider && rider->getContain() && !rider->getContain()->isRiderChangeContain())
+		{
+			pipOwner = rider;
+			container = rider->getContain();
+		}
+	}
+#endif
 
 	if (!(
 				TheGlobalData->m_showObjectHealth &&
@@ -2937,6 +2963,19 @@ void Drawable::drawContained( const IRegion2D *healthBarRegion )
 	Int numFull;
 	if (!container->getContainerPipsToShow(numTotal, numFull))
 		return;
+#ifdef RTS_HAS_NETCODE
+	struct NetPipCount { Int slots; Int infantry; } netPips = { 0, 0 };
+	if (netMirror)
+	{
+		Net::ClientSnapshotApplier::instance().passengers(static_cast<uint32_t>(pipOwner->getID()), [](Object* p, void* out) {
+			NetPipCount* c = static_cast<NetPipCount*>(out);
+			c->slots += MAX(1, p->getTransportSlotCount());
+			if (p->isKindOf(KINDOF_INFANTRY))
+				++c->infantry;
+		}, &netPips);
+		numFull = MIN(numTotal, netPips.slots + container->getExtraSlotsInUse());
+	}
+#endif
 
 	// if empty, don't show nothin'
 	if (numFull == 0)
@@ -2944,6 +2983,11 @@ void Drawable::drawContained( const IRegion2D *healthBarRegion )
 
 	Int numInfantry = 0;
 	const ContainedItemsList* contained = container->getContainedItemsList();
+#ifdef RTS_HAS_NETCODE
+	if (netMirror)
+		numInfantry = netPips.infantry;
+	else
+#endif
 	if (contained)
 	{
 		for (ContainedItemsList::const_iterator it = contained->begin(); it != contained->end(); ++it)
