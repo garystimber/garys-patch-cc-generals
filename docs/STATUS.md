@@ -511,5 +511,12 @@ Cyborg Seraphim/Widow/Nemesis/Fafnir/Cyborg Commando, Boss Desert Cruiser/Leo Me
 (binary FX shows), steal cash (-$200/$200 texts, money moves); Burton timed charges destroy a barracks; Jarmen Kell parasite TNT and
 navigating parasite missile attach (dome FX). Not tested: Kell Ambush/GPS Scrambler, every superweapon power.
 
-**Still open:** post-match score screen (server must send ScoreKeeper totals; deferred by user), rare particle modules (Particle Uplink,
+**Post-match score screen (original ScoreScreen.wnd):** at match end the server sends `MatchScores` (wire type 9, lane 0,
+before the final MatchResult; older clients ignore it): every non-neutral player's ScoreKeeper totals (`ScoreKeeper::NetTotals`, 12
+ints incl. kills of own units kept apart so calculateScore matches) plus human nicknames. When the result window closes the client
+copies them into its players, disconnects and leaves through `GameLogic::clearGameData(TRUE)` like the original, which pushes the
+skirmish score screen. Exit closes the client; Save Replay is disabled (a client replay cannot play back). Verified in workshop:
+Easy AI 15 units / 4 lost / 6 buildings / 300 supplies, Workshop 4 destroyed; protocol tests pass (round-trip, truncation, bad count).
+
+**Still open:** rare particle modules (Particle Uplink,
 Firestorm, WaveGuide, FlightDeck).

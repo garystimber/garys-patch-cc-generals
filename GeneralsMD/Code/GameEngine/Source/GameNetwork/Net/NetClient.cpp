@@ -519,6 +519,17 @@ void NetClient::poll()
 						std::fflush(stdout);
 					}
 				}
+				else if (fv.type == WireMsgType::MatchScores)
+				{
+					MatchScores ms;
+					if (parseMatchScores(fv.payload, fv.length, ms, err))
+					{
+						m_matchScores = std::move(ms);
+						++m_matchScoresSeq;
+						std::printf("[NetClient] MatchScores: players=%u\n", static_cast<unsigned>(m_matchScores.players.size()));
+						std::fflush(stdout);
+					}
+				}
 				else if (fv.type == WireMsgType::CommandReject)
 				{
 					CommandReject cr;

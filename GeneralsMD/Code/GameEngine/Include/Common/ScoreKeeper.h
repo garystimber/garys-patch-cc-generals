@@ -96,6 +96,16 @@ public:
 	// for battle honor calculation.  done once at the end of each online game
 	Int getTotalUnitsBuilt( KindOfMaskType validMask, KindOfMaskType invalidMask );
 
+	// TheSuperHackers @feature QA 2026-12-20 Netcode: the server sends these totals at match end so the client score
+	// screen shows the same numbers (client proxies never run the logic that fills a ScoreKeeper).
+	struct NetTotals
+	{
+		Int moneyEarned, moneySpent, unitsBuilt, unitsLost, unitsDestroyed, unitsDestroyedSelf;
+		Int buildingsBuilt, buildingsLost, buildingsDestroyed, buildingsDestroyedSelf, techCaptured, factionCaptured;
+	};
+	void getNetTotals( NetTotals& out ) const;
+	void setNetTotals( const NetTotals& in );
+
 protected:
 
 	// snapshot methods

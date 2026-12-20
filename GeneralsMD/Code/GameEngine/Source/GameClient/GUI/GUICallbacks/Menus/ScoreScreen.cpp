@@ -314,6 +314,13 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 	GameWindow *buttonSaveReplay = TheWindowManager->winGetWindowFromId( parent, buttonSaveReplayID );
 	if (TheRecorder->getMode() == RECORDERMODETYPE_NONE && buttonSaveReplay)
 		buttonSaveReplay->winEnable(FALSE);
+	// TheSuperHackers @feature QA 2026-12-20 A netcode client only renders server snapshots: its replay cannot play back.
+	if (TheGlobalData->m_connectAddr.isNotEmpty())
+	{
+		canSaveReplay = FALSE;
+		if (buttonSaveReplay)
+			buttonSaveReplay->winEnable(FALSE);
+	}
 
 	s_needToFinishSinglePlayerInit = FALSE;
 	if (TheGameLogic->isInReplayGame())
@@ -546,6 +553,9 @@ WindowMsgHandledType ScoreScreenSystem( GameWindow *window, UnsignedInt msg,
 			{
 				TheShell->pop();
 				TheCampaignManager->setCampaign(AsciiString::TheEmptyString);
+				// TheSuperHackers @feature QA 2026-12-20 A netcode client was started by the launcher for one match: OK closes it.
+				if ( TheGlobalData->m_connectAddr.isNotEmpty() )
+					TheGameEngine->setQuitting(TRUE);
 
 				if ( ReplaySimulation::getReplayCount() > 0 )
 				{

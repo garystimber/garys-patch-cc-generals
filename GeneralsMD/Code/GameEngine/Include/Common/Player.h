@@ -222,6 +222,7 @@ public:
 	void deletePlayerAI();
 
 	UnicodeString getPlayerDisplayName() { return m_playerDisplayName; }
+	void setPlayerDisplayNameFromNet( const UnicodeString& name ) { m_playerDisplayName = name; } ///< netcode client score screen
 	NameKeyType getPlayerNameKey() const { return m_playerNameKey; }
 
 	AsciiString getSide() const { return m_side; }

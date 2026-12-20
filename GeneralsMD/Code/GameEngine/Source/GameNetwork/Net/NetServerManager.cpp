@@ -36,6 +36,7 @@
 #include "Common/ObjectStatusTypes.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/ScoreKeeper.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Upgrade.h"
 #include "GameLogic/Module/ProductionUpdate.h"
@@ -940,6 +941,32 @@ void NetServerManager::sendMatchResultTo(SlotStateInfo& slot)
 	mr.serverFrame = m_matchEnded ? m_matchEndFrame : (TheGameLogic ? static_cast<uint32_t>(TheGameLogic->getFrame()) : 0u);
 	mr.winners = m_matchWinners.substr(0, MAX_MATCH_WINNERS_BYTES);
 	std::vector<uint8_t> frame;
+	// TheSuperHackers @feature QA 2026-12-20 Score screen: send every player's ScoreKeeper totals before the final result.
+	if (m_matchEnded && ThePlayerList)
+	{
+		MatchScores scores;
+		for (Int i = 0; i < ThePlayerList->getPlayerCount() && scores.players.size() < MAX_MATCH_SCORE_PLAYERS; ++i)
+		{
+			Player* p = ThePlayerList->getNthPlayer(i);
+			if (!p || p == ThePlayerList->getNeutralPlayer())
+				continue;
+			ScoreKeeper::NetTotals t;
+			p->getScoreKeeper()->getNetTotals(t);
+			static_assert(sizeof(ScoreKeeper::NetTotals) == MATCH_SCORE_FIELDS * sizeof(Int), "NetTotals must be MATCH_SCORE_FIELDS Ints");
+			MatchScoreEntry e;
+			e.playerIndex = static_cast<uint8_t>(i);
+			for (const SlotStateInfo& s : m_slots)
+				if (s.isHuman && !s.spectator && s.playerIndex == i)
+					e.name = s.playerName.substr(0, MAX_MATCH_SCORE_NAME_BYTES);
+			const Int* v = reinterpret_cast<const Int*>(&t);
+			for (size_t f = 0; f < MATCH_SCORE_FIELDS; ++f)
+				e.values[f] = static_cast<int32_t>(v[f]);
+			scores.players.push_back(e);
+		}
+		if (encodeMatchScores(scores, frame))
+			sendFrame(slot.conn, LANE_CONTROL, frame, true);
+		frame.clear();
+	}
 	if (encodeMatchResult(mr, frame))
 		sendFrame(slot.conn, LANE_CONTROL, frame, true);
 }

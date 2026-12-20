@@ -117,6 +117,8 @@ public:
 	// TheSuperHackers @feature QA 2026-12-17 End of match: last MatchResult from the server (outcome None = none yet).
 	const MatchResult& matchResult() const { return m_matchResult; }
 	uint32_t matchResultSeq() const { return m_matchResultSeq; }
+	const MatchScores& matchScores() const { return m_matchScores; }
+	uint32_t matchScoresSeq() const { return m_matchScoresSeq; }
 	bool isMatchOver() const
 	{
 		return m_matchResult.outcome == MatchOutcome::Victory || m_matchResult.outcome == MatchOutcome::Defeat ||
@@ -180,6 +182,8 @@ private:
 	uint32_t                      m_pauseSeq = 0;
 	MatchResult                   m_matchResult;
 	uint32_t                      m_matchResultSeq = 0;
+	MatchScores                   m_matchScores;
+	uint32_t                      m_matchScoresSeq = 0;
 
 	// Event stream state & telemetry
 	PlaybackQueue m_playback;

@@ -1197,4 +1197,82 @@ bool parseMatchResult(const uint8_t* payload, size_t len, MatchResult& outMsg, P
 	return true;
 }
 
+// TheSuperHackers @feature QA 2026-12-20 Score screen totals. Payload: u8 count, then per player u8 index, 12 x i32, u8-length name.
+bool encodeMatchScores(const MatchScores& msg, std::vector<uint8_t>& outFrame)
+{
+	if (msg.players.size() > MAX_MATCH_SCORE_PLAYERS)
+		return false;
+	std::vector<uint8_t> payload;
+	payload.reserve(1 + msg.players.size() * (1 + 4 * MATCH_SCORE_FIELDS));
+	ByteWriter w(payload);
+	w.writeU8(static_cast<uint8_t>(msg.players.size()));
+	for (const MatchScoreEntry& e : msg.players)
+		if (e.name.size() > MAX_MATCH_SCORE_NAME_BYTES)
+			return false;
+	for (const MatchScoreEntry& e : msg.players)
+	{
+		w.writeU8(e.playerIndex);
+		for (size_t i = 0; i < MATCH_SCORE_FIELDS; ++i)
+			w.writeU32(static_cast<uint32_t>(e.values[i]));
+		w.writeU8(static_cast<uint8_t>(e.name.size()));
+		w.writeBytes(e.name.data(), e.name.size());
+	}
+	return encodeFrame(WireMsgType::MatchScores, payload, outFrame);
+}
+
+bool parseMatchScores(const uint8_t* payload, size_t len, MatchScores& outMsg, ParseError& outErr)
+{
+	outMsg = MatchScores{};
+	if (len > MAX_PAYLOAD_BYTES)
+	{
+		outErr = ParseError::OversizedPayload;
+		return false;
+	}
+	if (!payload)
+	{
+		outErr = ParseError::Truncated;
+		return false;
+	}
+	ByteReader r(payload, len);
+	uint8_t count = 0;
+	if (!r.readU8(count))
+	{
+		outErr = ParseError::Truncated;
+		return false;
+	}
+	if (count > MAX_MATCH_SCORE_PLAYERS)
+	{
+		outErr = ParseError::InvalidFieldValue;
+		return false;
+	}
+	outMsg.players.resize(count);
+	for (MatchScoreEntry& e : outMsg.players)
+	{
+		if (!r.readU8(e.playerIndex))
+		{
+			outErr = ParseError::Truncated;
+			return false;
+		}
+		for (size_t i = 0; i < MATCH_SCORE_FIELDS; ++i)
+		{
+			uint32_t v = 0;
+			if (!r.readU32(v))
+			{
+				outErr = ParseError::Truncated;
+				return false;
+			}
+			e.values[i] = static_cast<int32_t>(v);
+		}
+		if (!r.readStringU8(e.name, MAX_MATCH_SCORE_NAME_BYTES, outErr))
+			return false;
+	}
+	if (r.remaining() != 0)
+	{
+		outErr = ParseError::TrailingBytes;
+		return false;
+	}
+	outErr = ParseError::Ok;
+	return true;
+}
+
 } // namespace Net

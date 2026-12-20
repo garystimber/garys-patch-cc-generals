@@ -1345,6 +1345,33 @@ int main()
 		EXPECT_TRUE(!Net::encodeMatchResult(mr, frame));
 		mr.winners.assign(Net::MAX_MATCH_WINNERS_BYTES, 'x');
 		EXPECT_TRUE(Net::encodeMatchResult(mr, frame));
+
+		// Score screen totals round-trip, including negative values; bad counts and trailing bytes are refused.
+		Net::MatchScores ms;
+		ms.players.resize(2);
+		ms.players[0].playerIndex = 2;
+		ms.players[1].playerIndex = 3;
+		ms.players[0].name = "Commander";
+		for (size_t i = 0; i < Net::MATCH_SCORE_FIELDS; ++i) { ms.players[0].values[i] = static_cast<int32_t>(i * 1000); ms.players[1].values[i] = -static_cast<int32_t>(i); }
+		EXPECT_TRUE(Net::encodeMatchScores(ms, frame));
+		EXPECT_TRUE(Net::parseFrame(frame.data(), frame.size(), fv, err));
+		EXPECT_EQ(fv.type, Net::WireMsgType::MatchScores);
+		Net::MatchScores msOut;
+		EXPECT_TRUE(Net::parseMatchScores(fv.payload, fv.length, msOut, err));
+		EXPECT_EQ(msOut.players.size(), static_cast<size_t>(2));
+		EXPECT_EQ(msOut.players[1].playerIndex, 3u);
+		EXPECT_EQ(msOut.players[0].values[11], 11000);
+		EXPECT_EQ(msOut.players[1].values[5], -5);
+		EXPECT_TRUE(msOut.players[0].name == "Commander" && msOut.players[1].name.empty());
+		std::vector<uint8_t> badScores(fv.payload, fv.payload + fv.length);
+		for (uint32_t cut = 0; cut < badScores.size(); ++cut)
+			EXPECT_TRUE(!Net::parseMatchScores(badScores.data(), cut, msOut, err));
+		badScores.push_back(0);
+		EXPECT_TRUE(!Net::parseMatchScores(badScores.data(), badScores.size(), msOut, err));
+		badScores[0] = static_cast<uint8_t>(Net::MAX_MATCH_SCORE_PLAYERS + 1);
+		EXPECT_TRUE(!Net::parseMatchScores(badScores.data(), badScores.size(), msOut, err));
+		ms.players.resize(Net::MAX_MATCH_SCORE_PLAYERS + 1);
+		EXPECT_TRUE(!Net::encodeMatchScores(ms, frame));
 	}
 
 	// Protocol v16: WEAPON_FIRE events (client replays shots on its own drawable).

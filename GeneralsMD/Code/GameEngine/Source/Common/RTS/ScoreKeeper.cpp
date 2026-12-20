@@ -563,3 +563,54 @@ void ScoreKeeper::loadPostProcess()
 {
 
 }
+
+// ------------------------------------------------------------------------------------------------
+// TheSuperHackers @feature QA 2026-12-20 Netcode score screen: totals sent by the server at match end.
+// ------------------------------------------------------------------------------------------------
+void ScoreKeeper::getNetTotals( NetTotals& out ) const
+{
+	out.moneyEarned = m_totalMoneyEarned;
+	out.moneySpent = m_totalMoneySpent;
+	out.unitsBuilt = m_totalUnitsBuilt;
+	out.unitsLost = m_totalUnitsLost;
+	out.buildingsBuilt = m_totalBuildingsBuilt;
+	out.buildingsLost = m_totalBuildingsLost;
+	out.techCaptured = m_totalTechBuildingsCaptured;
+	out.factionCaptured = m_totalFactionBuildingsCaptured;
+	out.unitsDestroyed = out.unitsDestroyedSelf = 0;
+	out.buildingsDestroyed = out.buildingsDestroyedSelf = 0;
+	for (Int i = 0; i < MAX_PLAYER_COUNT; ++i)
+	{
+		out.unitsDestroyed += m_totalUnitsDestroyed[i];
+		out.buildingsDestroyed += m_totalBuildingsDestroyed[i];
+		if (i == m_myPlayerIdx)
+		{
+			out.unitsDestroyedSelf = m_totalUnitsDestroyed[i];
+			out.buildingsDestroyedSelf = m_totalBuildingsDestroyed[i];
+		}
+	}
+}
+
+void ScoreKeeper::setNetTotals( const NetTotals& in )
+{
+	m_totalMoneyEarned = in.moneyEarned;
+	m_totalMoneySpent = in.moneySpent;
+	m_totalUnitsBuilt = in.unitsBuilt;
+	m_totalUnitsLost = in.unitsLost;
+	m_totalBuildingsBuilt = in.buildingsBuilt;
+	m_totalBuildingsLost = in.buildingsLost;
+	m_totalTechBuildingsCaptured = in.techCaptured;
+	m_totalFactionBuildingsCaptured = in.factionCaptured;
+	for (Int i = 0; i < MAX_PLAYER_COUNT; ++i)
+	{
+		m_totalUnitsDestroyed[i] = 0;
+		m_totalBuildingsDestroyed[i] = 0;
+	}
+	// Kills of our own stay on our own index (calculateScore skips them), everything else on another index.
+	const Int self = (m_myPlayerIdx >= 0 && m_myPlayerIdx < MAX_PLAYER_COUNT) ? m_myPlayerIdx : 0;
+	const Int other = (self + 1) % MAX_PLAYER_COUNT;
+	m_totalUnitsDestroyed[self] = in.unitsDestroyedSelf;
+	m_totalBuildingsDestroyed[self] = in.buildingsDestroyedSelf;
+	m_totalUnitsDestroyed[other] = in.unitsDestroyed - in.unitsDestroyedSelf;
+	m_totalBuildingsDestroyed[other] = in.buildingsDestroyed - in.buildingsDestroyedSelf;
+}

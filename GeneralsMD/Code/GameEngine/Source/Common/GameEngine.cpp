@@ -116,6 +116,7 @@
 #include "GameNetwork/Net/ClientTrace.h"
 #include "Common/AudioEventInfo.h"
 #include "Common/Player.h"
+#include "Common/ScoreKeeper.h"
 #include "Common/PlayerList.h"
 #include "GameClient/Eva.h"
 #include "GameClient/InGameUI.h"
@@ -1318,6 +1319,47 @@ static void netClientUpdatePause()
 static constexpr uint64_t NET_RESULT_WINDOW_MS = 10000u; // LocalDefeat window stays this long
 static constexpr uint64_t NET_RESULT_QUIT_MS   = 12000u; // then the client exits after a finished match
 
+// TheSuperHackers @feature QA 2026-12-20 Original score screen after a net match. The server sends every player's
+// ScoreKeeper totals (and human nicknames) before the final result; the client copies them into its players and leaves
+// the match the way the original does, through GameLogic::clearGameData(TRUE), which pushes Menus/ScoreScreen.wnd.
+static Bool s_netScoreScreenPending = FALSE;
+static Bool s_netScoreScreenShown = FALSE;
+
+static void netClientShowScoreScreen()
+{
+	s_netScoreScreenPending = FALSE;
+	s_netScoreScreenShown = TRUE;
+	const Net::MatchScores& ms = TheNetClient->matchScores();
+	for (const Net::MatchScoreEntry& e : ms.players)
+	{
+		Player* p = ThePlayerList ? ThePlayerList->getNthPlayer(e.playerIndex) : nullptr;
+		if (!p)
+			continue;
+		ScoreKeeper::NetTotals t;
+		static_assert(sizeof(ScoreKeeper::NetTotals) == Net::MATCH_SCORE_FIELDS * sizeof(Int), "NetTotals must be MATCH_SCORE_FIELDS Ints");
+		Int* v = reinterpret_cast<Int*>(&t);
+		for (size_t f = 0; f < Net::MATCH_SCORE_FIELDS; ++f)
+			v[f] = static_cast<Int>(e.values[f]);
+		p->getScoreKeeper()->setNetTotals(t);
+		if (!e.name.empty())
+		{
+			wchar_t wide[Net::MAX_MATCH_SCORE_NAME_BYTES + 1] = {};
+			const int n = MultiByteToWideChar(CP_UTF8, 0, e.name.c_str(), static_cast<int>(e.name.size()), wide, Net::MAX_MATCH_SCORE_NAME_BYTES);
+			if (n > 0)
+			{
+				wide[n] = 0;
+				p->setPlayerDisplayNameFromNet(UnicodeString(wide));
+			}
+		}
+	}
+	printf("[NetMatch] score screen with %u players\n", static_cast<unsigned>(ms.players.size()));
+	fflush(stdout);
+	// The match is over: stop the network side, the score screen is a plain shell screen from here on.
+	TheNetClient->disconnect();
+	TheInGameUI->setInputEnabled(true);
+	TheGameLogic->clearGameData(TRUE);
+}
+
 static void netClientUpdateMatchResult()
 {
 	static uint32_t s_lastSeq = 0;
@@ -1400,6 +1442,11 @@ static void netClientUpdateMatchResult()
 	if (s_quitAtMs != 0 && now >= s_quitAtMs)
 	{
 		s_quitAtMs = 0;
+		if (TheNetClient->matchScoresSeq() != 0 && !TheGlobalData->m_headless)
+		{
+			s_netScoreScreenPending = TRUE;
+			return;
+		}
 		printf("[NetMatch] match over, leaving the game\n");
 		fflush(stdout);
 		TheGameEngine->setQuitting(TRUE);
@@ -1542,7 +1589,9 @@ void GameEngine::update()
 			}
 #ifdef RTS_HAS_NETCODE
 			// TheSuperHackers @feature S5-01 Pump NetClient once per frame in -connect mode & launch match on MatchStart.
-			if (TheNetClient != nullptr)
+			if (TheNetClient != nullptr && s_netScoreScreenPending)
+				netClientShowScoreScreen();
+			if (TheNetClient != nullptr && !s_netScoreScreenShown)
 			{
 				static Bool s_netClientMatchLaunched = FALSE;
 				TheNetClient->poll();

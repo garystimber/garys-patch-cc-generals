@@ -71,6 +71,7 @@ enum class WireMsgType : uint8_t
 	PauseRequest     = 6,  // C->S (Lane 0)
 	PauseState       = 7,  // S->C (Lane 0)
 	MatchResult      = 8,  // S->C (Lane 0) end of match / elimination
+	MatchScores      = 9,  // S->C (Lane 0) per-player score screen totals at match end (older clients ignore it)
 	UserCmd          = 10, // C->S (Lane 1)
 	CommandReject    = 11, // S->C (Lane 1)
 	// TheSuperHackers @feature S3-02 Snapshot stream and client acks on Lane 3 (unreliable).
@@ -329,6 +330,23 @@ struct MatchResult
 	uint32_t     serverFrame = 0;
 	std::string  winners; // display names of the winning side, comma separated (may be empty)
 };
+
+// TheSuperHackers @feature QA 2026-12-20 Score screen totals, one entry per player (ScoreKeeper::NetTotals).
+static constexpr size_t MATCH_SCORE_FIELDS = 12;
+static constexpr size_t MAX_MATCH_SCORE_PLAYERS = 16;
+static constexpr size_t MAX_MATCH_SCORE_NAME_BYTES = 48;
+struct MatchScoreEntry
+{
+	uint8_t playerIndex = 0;
+	int32_t values[MATCH_SCORE_FIELDS] = {};
+	std::string name; // human nickname (empty: keep the client's own name, e.g. AI)
+};
+struct MatchScores
+{
+	std::vector<MatchScoreEntry> players;
+};
+bool encodeMatchScores(const MatchScores& msg, std::vector<uint8_t>& outFrame);
+bool parseMatchScores(const uint8_t* payload, size_t len, MatchScores& outMsg, ParseError& outErr);
 
 // Framing encode/parse (u8 type, u16 length, payload).
 bool encodeFrame(WireMsgType type, const std::vector<uint8_t>& payload, std::vector<uint8_t>& outFrame);
