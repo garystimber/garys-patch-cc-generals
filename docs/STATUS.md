@@ -452,3 +452,11 @@ Set `ZH_TICK_PROBE=1` only for `node scripts/net-team-events.cjs --no-dump`. Ins
   `generalszh.exe -dedicated -map "Tournament Desert" -players human:china@1,ai_hard:usa@2 -port 8088`, client
   `generalszh.exe -connect 127.0.0.1:8088 -name Host -slot 0 -win -xres 1280 -yres 720`,
   both with the Zero Hour install folder as working directory. Add `-renderDiag` for render/pacing/command diagnostics.
+
+## Map preview + start positions (launcher, 2026-12-20)
+- Lobby shows the map's preview (.tga from the mod archives / MapsZH.big / Documents user maps, own TGA decoder in
+  MapPreview.cs) with the start spots from MapCache.ini (extentMin/Max + Player_N_Start, original placement math).
+- Click a free spot = your start, click yours again = random. Host: right-click a spot hands it to the next AI army.
+- Lobby slot "startPos" (1-based, 0 = random); reset on map change; sent to the server as kind:faction[@team][#pos].
+- DedicatedServer parses "#pos" -> GameSlot::setStartPos(pos-1). Verified: Alpine Assault #1 = top, #2 = bottom.
+- Maps without a .tga (e.g. Armored Fury) show "?" with the spots. Online VDS (manager.js) does not store startPos yet.

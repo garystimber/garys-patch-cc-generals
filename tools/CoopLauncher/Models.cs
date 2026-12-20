@@ -37,6 +37,7 @@ namespace ZeroHourCoopLauncher
         public string ClientId { get; set; } = "";
         public string PlayerName { get; set; } = "";
         public bool Ready { get; set; }
+        public int StartPos { get; set; } // TheSuperHackers @feature QA 2026-12-20 1-based start spot, 0 = random
 
         public bool IsHuman { get { return string.Equals(Role, "human", StringComparison.OrdinalIgnoreCase); } }
         public bool IsClaimed { get { return IsHuman && !string.IsNullOrEmpty(ClientId); } }
@@ -301,6 +302,10 @@ namespace ZeroHourCoopLauncher
         public string CanonicalPath { get; set; } // What we pass to -map (e.g. "Twilight Flame" or "maps\armoredfury\armoredfury.map")
         public int MaxPlayers { get; set; }
         public string Source { get; set; }        // "Zero Hour", "Mod", "Custom"
+        // TheSuperHackers @feature QA 2026-12-20 Map preview like the original lobby: extent and Player_N_Start
+        // waypoints from MapCache.ini (world units; Y grows up, the preview draws it flipped).
+        public double ExtentMinX, ExtentMinY, ExtentMaxX, ExtentMaxY;
+        public List<double[]> StartSpots = new List<double[]>(); // index 0 = Player_1_Start
         public string DisplayLabel
         {
             get
@@ -706,6 +711,8 @@ namespace ZeroHourCoopLauncher
             string currentPath = null;
             bool isMulti = false;
             int numPlayers = 0;
+            double[] extMin = null, extMax = null;
+            var starts = new SortedDictionary<int, double[]>();
 
             Action commit = () =>
             {
@@ -724,7 +731,10 @@ namespace ZeroHourCoopLauncher
                     Name = niceName,
                     CanonicalPath = norm,
                     MaxPlayers = numPlayers,
-                    Source = sourceLabel
+                    Source = sourceLabel,
+                    ExtentMinX = extMin != null ? extMin[0] : 0, ExtentMinY = extMin != null ? extMin[1] : 0,
+                    ExtentMaxX = extMax != null ? extMax[0] : 0, ExtentMaxY = extMax != null ? extMax[1] : 0,
+                    StartSpots = Enumerable.Range(1, numPlayers).Select(n => starts.ContainsKey(n) ? starts[n] : null).ToList()
                 };
             };
 
@@ -741,6 +751,7 @@ namespace ZeroHourCoopLauncher
                         currentPath = DecodeMapCacheKey(encoded);
                         isMulti = false;
                         numPlayers = 0;
+                        extMin = null; extMax = null; starts.Clear();
                     }
                     else if (t.Equals("END", StringComparison.OrdinalIgnoreCase))
                     {
@@ -755,6 +766,15 @@ namespace ZeroHourCoopLauncher
                             if (eq > 0)
                                 isMulti = t.Substring(eq + 1).Trim().Equals("yes", StringComparison.OrdinalIgnoreCase);
                         }
+                        else if (t.StartsWith("extentMin", StringComparison.OrdinalIgnoreCase)) extMin = ParseCoord(t);
+                        else if (t.StartsWith("extentMax", StringComparison.OrdinalIgnoreCase)) extMax = ParseCoord(t);
+                        else if (t.StartsWith("Player_", StringComparison.OrdinalIgnoreCase) && t.IndexOf("_Start", StringComparison.OrdinalIgnoreCase) > 0)
+                        {
+                            int n;
+                            string num = t.Substring(7, t.IndexOf("_Start", StringComparison.OrdinalIgnoreCase) - 7);
+                            var c = ParseCoord(t);
+                            if (int.TryParse(num, out n) && c != null) starts[n] = c;
+                        }
                         else if (t.StartsWith("numPlayers", StringComparison.OrdinalIgnoreCase))
                         {
                             int eq = t.IndexOf('=');
@@ -766,6 +786,23 @@ namespace ZeroHourCoopLauncher
                 }
             }
             commit();
+        }
+
+        // "extentMax = X:3000.00 Y:3000.00 Z:0.00" -> { 3000, 3000 }
+        private static double[] ParseCoord(string line)
+        {
+            int eq = line.IndexOf('=');
+            if (eq < 0) return null;
+            double x = double.NaN, y = double.NaN;
+            foreach (var part in line.Substring(eq + 1).Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part.Length < 3 || part[1] != ':') continue;
+                double v;
+                if (!double.TryParse(part.Substring(2), NumberStyles.Float, CultureInfo.InvariantCulture, out v)) continue;
+                if (part[0] == 'X' || part[0] == 'x') x = v;
+                else if (part[0] == 'Y' || part[0] == 'y') y = v;
+            }
+            return double.IsNaN(x) || double.IsNaN(y) ? null : new[] { x, y };
         }
 
         private static string DecodeMapCacheKey(string encoded)

@@ -215,6 +215,16 @@ namespace ZeroHourCoopLauncher
             return PostStatusAsync(serverAddress, "/lobby/player", adminToken, body);
         }
 
+        // TheSuperHackers @feature QA 2026-12-20 Pick (or clear with 0) your own start spot on the map preview.
+        public static Task<VdsStatusResult> SetStartPosAsync(string serverAddress, string clientId, int startPos, string adminToken = "")
+        {
+            return PostStatusAsync(serverAddress, "/lobby/player", adminToken, new Dictionary<string, object>
+            {
+                { "clientId", clientId },
+                { "startPos", startPos }
+            });
+        }
+
         public static Task<VdsStatusResult> UpdateLobbyConfigAsync(string serverAddress, string adminToken, string map, string mod, int? seed, List<LobbySlotInfo> slots, bool? allowSpectators = null, string serverName = null)
         {
             var body = new Dictionary<string, object>();
@@ -232,7 +242,8 @@ namespace ZeroHourCoopLauncher
                     {
                         { "role", s.Role ?? "human" },
                         { "faction", s.Faction ?? "usa" },
-                        { "team", s.Team }
+                        { "team", s.Team },
+                        { "startPos", s.StartPos }
                     };
                     if (!string.IsNullOrEmpty(s.ClientId)) d["clientId"] = s.ClientId;
                     list.Add(d);
@@ -347,7 +358,8 @@ namespace ZeroHourCoopLauncher
                             Team = GetInt(sd, "team", 1),
                             ClientId = GetStr(sd, "clientId", ""),
                             PlayerName = GetStr(sd, "playerName", ""),
-                            Ready = GetBool(sd, "ready", false)
+                            Ready = GetBool(sd, "ready", false),
+                            StartPos = GetInt(sd, "startPos", 0)
                         });
                         idx++;
                     }

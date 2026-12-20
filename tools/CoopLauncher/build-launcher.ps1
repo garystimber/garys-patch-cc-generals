@@ -79,6 +79,7 @@ $csFiles = @(
   (Join-Path $srcDir "VdsClient.cs"),
   (Join-Path $srcDir "LocalLobbyServer.cs"),
   (Join-Path $srcDir "LanDiscovery.cs"),
+  (Join-Path $srcDir "MapPreview.cs"),
   (Join-Path $srcDir "Theme.cs"),
   (Join-Path $srcDir "MainWindow.cs"),
   (Join-Path $srcDir "Program.cs")

@@ -42,6 +42,7 @@ namespace ZeroHourCoopLauncher
             public string ClientId = "";
             public string PlayerName = "";
             public bool Ready = false;
+            public int StartPos = 0; // TheSuperHackers @feature QA 2026-12-20 1-based map start spot, 0 = random
             public DateTime LastSeenUtc = DateTime.MinValue;
         }
 
@@ -593,7 +594,8 @@ namespace ZeroHourCoopLauncher
                         { "team", s.Team },
                         { "clientId", s.ClientId ?? "" },
                         { "playerName", s.PlayerName ?? "" },
-                        { "ready", s.Role == "human" ? s.Ready : true }
+                        { "ready", s.Role == "human" ? s.Ready : true },
+                        { "startPos", s.StartPos }
                     });
                 }
 
@@ -713,6 +715,13 @@ namespace ZeroHourCoopLauncher
                     if (t < 0 || t > 4) throw new HttpRouteException(400, "invalid team");
                     s.Team = t;
                 }
+                if (body.ContainsKey("startPos"))
+                {
+                    int p = GetInt(body, "startPos", s.StartPos);
+                    if (p < 0 || p > 8) throw new HttpRouteException(400, "invalid startPos");
+                    if (p > 0 && _slots.Any(x => x != s && x.StartPos == p)) throw new HttpRouteException(409, "start position taken");
+                    s.StartPos = p;
+                }
                 if (body.ContainsKey("ready")) s.Ready = GetBool(body, "ready", s.Ready);
                 if (body.ContainsKey("playerName")) s.PlayerName = SanitizeName(GetStr(body, "playerName", s.PlayerName));
                 s.LastSeenUtc = DateTime.UtcNow;
@@ -728,7 +737,11 @@ namespace ZeroHourCoopLauncher
                 if (body.ContainsKey("map"))
                 {
                     string m = GetStr(body, "map", "").Trim();
-                    if (!string.IsNullOrEmpty(m)) _map = m;
+                    if (!string.IsNullOrEmpty(m) && !string.Equals(m, _map, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _map = m;
+                        foreach (var sl in _slots) sl.StartPos = 0; // spots belong to the old map
+                    }
                 }
                 if (body.ContainsKey("mod"))
                 {
@@ -779,6 +792,9 @@ namespace ZeroHourCoopLauncher
                         if (role == "human") humans++;
 
                         var ns = new InternalSlot { Role = role, Faction = fac, Team = team, Ready = role != "human" };
+                        int prevPos = i < _slots.Count ? _slots[i].StartPos : 0;
+                        ns.StartPos = Math.Max(0, Math.Min(8, GetInt(sd, "startPos", prevPos)));
+                        if (ns.StartPos > 0 && next.Any(x => x.StartPos == ns.StartPos)) ns.StartPos = 0;
                         if (role == "human")
                         {
                             string reqCid = GetStr(sd, "clientId", "");
@@ -841,9 +857,10 @@ namespace ZeroHourCoopLauncher
                 map = _map;
                 modName = _mod;
                 seed = _seedFixed ? _seed : NewMatchSeed();
-                playersList = _slots.Select(s => s.Team > 0
+                playersList = _slots.Select(s => (s.Team > 0
                     ? string.Format("{0}:{1}@{2}", s.Role, s.Faction, s.Team)
-                    : string.Format("{0}:{1}", s.Role, s.Faction)).ToList();
+                    : string.Format("{0}:{1}", s.Role, s.Faction))
+                    + (s.StartPos > 0 ? "#" + s.StartPos : "")).ToList();
                 playersCsv = string.Join(",", playersList);
                 humanSlots = _slots.Count(s => s.Role == "human");
             }

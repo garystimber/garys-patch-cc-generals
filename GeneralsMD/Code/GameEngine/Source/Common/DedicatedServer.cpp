@@ -65,6 +65,7 @@ struct ParsedPlayerSpec
 	Int playerTemplate;
 	Int team;       ///< User-specified team label (-1 = own team / FFA)
 	Int engineTeam; ///< Normalized 0..MAX_SLOTS-1 team index for SkirmishGameInfo (-1 = own team)
+	Int startPos;   ///< TheSuperHackers @feature QA 2026-12-20 1-based start position from "#N" (0 = random)
 	AsciiString rawSpec;
 };
 
@@ -335,6 +336,7 @@ Bool parsePlayersSpec(const AsciiString& spec, std::vector<ParsedPlayerSpec>& ou
 		parsed.rawSpec = entry;
 		parsed.team = -1;
 		parsed.engineTeam = -1;
+		parsed.startPos = 0;
 
 		if (!parseSlotState(trimAscii(roleTok), parsed.state))
 		{
@@ -345,6 +347,25 @@ Bool parsePlayersSpec(const AsciiString& spec, std::vector<ParsedPlayerSpec>& ou
 
 		// TheSuperHackers @feature S4-01 Parse optional @team suffix on faction token (kind:faction[@team]).
 		AsciiString factionPart = trimAscii(factionTok);
+
+		// TheSuperHackers @feature QA 2026-12-20 Optional "#N" start position (1-based), like picking a spot on the
+		// map preview in the original lobby: kind:faction[@team][#pos].
+		const char* hashPos = strchr(factionPart.str(), '#');
+		if (hashPos)
+		{
+			const Int keepLen = static_cast<Int>(hashPos - factionPart.str());
+			const Int pos = atoi(hashPos + 1);
+			if (pos < 0 || pos > MAX_SLOTS)
+			{
+				printf("[Dedicated] Invalid start position '%s' in '%s' (expected 1..%d)\n", hashPos, entry.str(), MAX_SLOTS);
+				fflush(stdout);
+				return FALSE;
+			}
+			parsed.startPos = pos;
+			factionPart.truncateBy(factionPart.getLength() - keepLen);
+			factionPart = trimAscii(factionPart);
+		}
+
 		const char* atPos = strchr(factionPart.str(), '@');
 		if (atPos)
 		{
@@ -603,7 +624,7 @@ int DedicatedServer::run()
 			slot.setState(players[i].state);
 			slot.setPlayerTemplate(players[i].playerTemplate);
 			slot.setColor(-1);
-			slot.setStartPos(-1);
+			slot.setStartPos(players[i].startPos > 0 ? players[i].startPos - 1 : -1);
 			slot.setTeamNumber(players[i].engineTeam);
 		}
 		else

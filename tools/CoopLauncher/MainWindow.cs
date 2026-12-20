@@ -78,6 +78,10 @@ namespace ZeroHourCoopLauncher
         private ComboBox _cmbMapAdmin;
         private TextBlock _txtMapReadonly;
         private ComboBox _cmbModAdmin;
+        private const double MapPreviewSize = 168;
+        private Canvas _mapPreviewCanvas;
+        private TextBlock _txtMapPreviewHint;
+        private readonly Dictionary<string, List<MapEntry>> _mapListCache = new Dictionary<string, List<MapEntry>>(StringComparer.OrdinalIgnoreCase);
         private TextBlock _txtModReadonly;
         private Button _btnCopyInvite;
         private CheckBox _chkAllowSpec;
@@ -484,7 +488,25 @@ namespace ZeroHourCoopLauncher
             _chkAllowSpec.Checked += async (s, e) => { if (!_suppressUiEvents) await AdminSetAllowSpectatorsAsync(true); };
             _chkAllowSpec.Unchecked += async (s, e) => { if (!_suppressUiEvents) await AdminSetAllowSpectatorsAsync(false); };
             set.Children.Add(_chkAllowSpec);
-            Place(_pnlLobby, set, 1);
+
+            // TheSuperHackers @feature QA 2026-12-20 Map preview with clickable start spots, like the original lobby.
+            var setRow = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            setRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            setRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            set.Margin = new Thickness(0);
+            setRow.Children.Add(set);
+            var prevCol = new StackPanel { Margin = new Thickness(10, 0, 0, 0) };
+            _mapPreviewCanvas = new Canvas { Width = MapPreviewSize, Height = MapPreviewSize, ClipToBounds = true, Background = Theme.BgCardAlt };
+            prevCol.Children.Add(new Border { BorderBrush = Theme.Gold, BorderThickness = new Thickness(1), Child = _mapPreviewCanvas });
+            _txtMapPreviewHint = new TextBlock
+            {
+                Text = L.T("Click a spot to start there"), FontSize = 11, Foreground = Theme.TextMuted,
+                TextWrapping = TextWrapping.Wrap, Width = MapPreviewSize + 2, TextAlignment = TextAlignment.Center, Margin = new Thickness(0, 3, 0, 0)
+            };
+            prevCol.Children.Add(_txtMapPreviewHint);
+            Grid.SetColumn(prevCol, 1);
+            setRow.Children.Add(prevCol);
+            Place(_pnlLobby, setRow, 1);
 
             var hdr = MakeSlotGrid();
             hdr.Margin = new Thickness(10, 0, 10, 4);
@@ -1527,7 +1549,149 @@ namespace ZeroHourCoopLauncher
             }
 
             UpdateActions(st, mySlot);
+            RenderMapPreview(st, mySlot, canAdminEdit, isIdle);
             if (_page == "lobby") ShowPage("lobby");
+        }
+
+        // ---------- Map preview + start spots ----------
+        private MapEntry FindLobbyMapEntry(VdsStatusResult st, ModInfo mod)
+        {
+            if (st == null || st.Lobby == null || string.IsNullOrWhiteSpace(st.Lobby.Map)) return null;
+            List<MapEntry> pool;
+            if (_serverMaps.Count > 0) pool = _serverMaps;
+            else
+            {
+                string key = (_cfg.GameDir ?? "") + "|" + (mod != null ? mod.RelativeOrFullPath : "");
+                if (!_mapListCache.TryGetValue(key, out pool))
+                {
+                    pool = BigMapScanner.ScanMaps(_cfg.GameDir, mod);
+                    _mapListCache[key] = pool;
+                }
+            }
+            string want = st.Lobby.Map;
+            return pool.FirstOrDefault(m => string.Equals(m.CanonicalPath, want, StringComparison.OrdinalIgnoreCase))
+                ?? pool.FirstOrDefault(m => string.Equals(m.Name, want, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private void RenderMapPreview(VdsStatusResult st, LobbySlotInfo mySlot, bool canAdminEdit, bool isIdle)
+        {
+            if (_mapPreviewCanvas == null) return;
+            _mapPreviewCanvas.Children.Clear();
+            if (st == null || st.Lobby == null) return;
+
+            var mod = string.IsNullOrEmpty(st.Lobby.Mod) ? null : ModMatcher.FindLocalMod(st.Lobby.Mod, _localMods);
+            var map = FindLobbyMapEntry(st, mod);
+            double S = MapPreviewSize;
+
+            // Keep the map's own aspect ratio inside the square, like findDrawPositions() in the original menus.
+            double extW = map != null ? map.ExtentMaxX - map.ExtentMinX : 0, extH = map != null ? map.ExtentMaxY - map.ExtentMinY : 0;
+            double dw = S, dh = S;
+            if (extW > 0 && extH > 0)
+            {
+                if (extW >= extH) dh = S * extH / extW; else dw = S * extW / extH;
+            }
+            double ox = (S - dw) / 2, oy = (S - dh) / 2;
+
+            var img = MapPreview.Load(_cfg.GameDir, mod, map);
+            if (img != null)
+            {
+                var image = new Image { Source = img, Width = dw, Height = dh, Stretch = Stretch.Fill };
+                RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+                Canvas.SetLeft(image, ox); Canvas.SetTop(image, oy);
+                _mapPreviewCanvas.Children.Add(image);
+            }
+            else
+            {
+                var q = new TextBlock { Text = "?", FontSize = 48, Foreground = Theme.TextMuted, Width = S, TextAlignment = TextAlignment.Center };
+                Canvas.SetTop(q, S / 2 - 34);
+                _mapPreviewCanvas.Children.Add(q);
+            }
+
+            bool hasSpots = map != null && extW > 0 && extH > 0 && map.StartSpots.Any(p => p != null);
+            _txtMapPreviewHint.Text = !hasSpots ? L.T("Start positions: random")
+                : canAdminEdit ? L.T("Click: your start. Right-click: AI start.") : L.T("Click a spot to start there");
+            if (!hasSpots) return;
+
+            bool canPick = isIdle && mySlot != null;
+            for (int n = 1; n <= map.StartSpots.Count; n++)
+            {
+                var p = map.StartSpots[n - 1];
+                if (p == null) continue;
+                double px = ox + (p[0] - map.ExtentMinX) / extW * dw;
+                double py = oy + (1 - (p[1] - map.ExtentMinY) / extH) * dh;
+                var occupant = st.Lobby.Slots.FirstOrDefault(s => s.StartPos == n);
+                bool mine = occupant != null && mySlot != null && occupant.Index == mySlot.Index;
+
+                const double D = 22;
+                var spot = new Border
+                {
+                    Width = D, Height = D, CornerRadius = new CornerRadius(D / 2),
+                    BorderThickness = new Thickness(2),
+                    BorderBrush = mine ? Theme.GoldLight : Theme.Gold,
+                    Background = occupant == null ? new SolidColorBrush(Color.FromArgb(170, 0, 0, 0))
+                               : mine ? Theme.Gold : new SolidColorBrush(Color.FromArgb(230, 90, 90, 90)),
+                    Cursor = (canPick || canAdminEdit) ? Cursors.Hand : Cursors.Arrow,
+                    Child = new TextBlock
+                    {
+                        Text = occupant != null ? (occupant.Index + 1).ToString() : "",
+                        FontSize = 12, FontWeight = FontWeights.Bold,
+                        Foreground = mine ? Brushes.Black : Brushes.White,
+                        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                    },
+                    ToolTip = occupant == null ? L.F("Start {0}: free", n)
+                        : L.F("Start {0}: {1}", n, occupant.IsHuman ? (string.IsNullOrEmpty(occupant.PlayerName) ? L.T("Open") : occupant.PlayerName) : AiName(occupant.Role))
+                };
+                Canvas.SetLeft(spot, Math.Max(0, Math.Min(S - D, px - D / 2)));
+                Canvas.SetTop(spot, Math.Max(0, Math.Min(S - D, py - D / 2)));
+                int spotNo = n;
+                spot.MouseLeftButtonUp += async (s, e) =>
+                {
+                    if (!canPick) return;
+                    if (occupant == null) await PickStartPosAsync(spotNo);
+                    else if (mine) await PickStartPosAsync(0);
+                };
+                spot.MouseRightButtonUp += async (s, e) =>
+                {
+                    if (canAdminEdit && isIdle) await AdminCycleAiStartAsync(st, spotNo, occupant);
+                };
+                _mapPreviewCanvas.Children.Add(spot);
+            }
+        }
+
+        private async Task PickStartPosAsync(int pos)
+        {
+            try
+            {
+                var st = await VdsClient.SetStartPosAsync(_activeServerAddr, _cfg.ClientId, pos, CurrentAdminToken());
+                ApplyServerStatus(st);
+            }
+            catch (Exception ex) { ShowActionError(ex.Message); }
+        }
+
+        // Host: right-click a spot to hand it to the next AI army (an AI already there moves on, the last one frees it).
+        private async Task AdminCycleAiStartAsync(VdsStatusResult st, int pos, LobbySlotInfo occupant)
+        {
+            if (occupant != null && occupant.IsHuman) return;
+            var slots = st.Lobby.Slots.Select(s => new LobbySlotInfo
+            {
+                Index = s.Index, Role = s.Role, Faction = s.Faction, Team = s.Team, ClientId = s.ClientId,
+                PlayerName = s.PlayerName, Ready = s.Ready, StartPos = s.StartPos
+            }).ToList();
+            var ais = slots.Where(s => s.Role != null && s.Role.StartsWith("ai_", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (ais.Count == 0) return;
+            int from = occupant == null ? -1 : ais.FindIndex(a => a.Index == occupant.Index);
+            if (from >= 0) ais[from].StartPos = 0;
+            if (from + 1 < ais.Count)
+            {
+                var next = ais[from + 1];
+                next.StartPos = pos;
+            }
+            try
+            {
+                var res = await VdsClient.UpdateLobbyConfigAsync(_activeServerAddr, CurrentAdminToken(), null, null, null, slots);
+                ApplyServerStatus(res);
+            }
+            catch (Exception ex) { ShowActionError(ex.Message); }
         }
 
         private static readonly string[] SeatRoles = { "human", "closed", "ai_easy", "ai_medium", "ai_hard" };
@@ -2231,15 +2395,15 @@ namespace ZeroHourCoopLauncher
                 Lobby = new LobbyStateInfo
                 {
                     Revision = 4,
-                    Map = "Armored Fury",
+                    Map = "Alpine Assault",
                     Mod = "Contra 10.0.2 Beta 2 Patch 1",
                     Seed = 42,
                     AllowSpectators = true,
                     Slots = new List<LobbySlotInfo>
                     {
-                        new LobbySlotInfo { Index = 0, Role = "human", Faction = "random", Team = 1, ClientId = host ? me : "host-1", PlayerName = "Commander", Ready = true },
+                        new LobbySlotInfo { Index = 0, Role = "human", Faction = "random", Team = 1, ClientId = host ? me : "host-1", PlayerName = "Commander", Ready = true, StartPos = 1 },
                         new LobbySlotInfo { Index = 1, Role = "human", Faction = "china_nuke", Team = 1, ClientId = host ? "friend-1" : me, PlayerName = "Alex", Ready = false },
-                        new LobbySlotInfo { Index = 2, Role = "ai_hard", Faction = "gla_demo", Team = 2, Ready = true },
+                        new LobbySlotInfo { Index = 2, Role = "ai_hard", Faction = "gla_demo", Team = 2, Ready = true, StartPos = 4 },
                         new LobbySlotInfo { Index = 3, Role = "ai_medium", Faction = "usa_laser", Team = 2, Ready = true },
                         new LobbySlotInfo { Index = 4, Role = "ai_easy", Faction = "random", Team = 0, Ready = true },
                         new LobbySlotInfo { Index = 5, Role = "human", Faction = "random", Team = 0 }
@@ -2255,7 +2419,7 @@ namespace ZeroHourCoopLauncher
                 _onlineProbe = new VdsStatusResult
                 {
                     Online = true, PingMs = 24, Protocol = 16, ServerName = "Server 1", State = "idle",
-                    Lobby = new LobbyStateInfo { Map = "Armored Fury", Mod = "Contra 10.0.2 Beta 2 Patch 1", Slots = fake.Lobby.Slots }
+                    Lobby = new LobbyStateInfo { Map = "Alpine Assault", Mod = "Contra 10.0.2 Beta 2 Patch 1", Slots = fake.Lobby.Slots }
                 };
                 _lanServers = new List<DiscoveredServerInfo>
                 {
