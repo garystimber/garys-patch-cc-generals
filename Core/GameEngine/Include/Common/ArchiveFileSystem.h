@@ -166,6 +166,7 @@ protected:
 	ArchivedDirectoryInfoResult getArchivedDirectoryInfo(const Char* directory);
 
 	virtual void loadIntoDirectoryTree(ArchiveFile *archiveFile, Bool overwrite = FALSE);	///< load the archive file's header information and apply it to the global archive directory tree.
+	void unloadFromDirectoryTree(ArchiveFile *archiveFile); ///< TheSuperHackers @feature QA 2026-12-20 drop an archive's files from the directory tree (GenLauncher-style replacement).
 
 	ArchiveFileMap m_archiveFileMap;
 	std::set<const ArchiveFile*> m_modArchives;

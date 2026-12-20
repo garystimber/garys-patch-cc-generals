@@ -180,6 +180,20 @@ float CommandLine::getCameraHeightScale()
 	return s_cameraHeightScale;
 }
 
+static AsciiString s_clientModDir;
+
+const char* CommandLine::getClientModDir()
+{
+	return s_clientModDir.str();
+}
+
+Int parseClientMod(char *args[], int num)
+{
+	if (num > 1)
+		s_clientModDir.set(args[1]);
+	return 2;
+}
+
 Int parseCameraHeightScale(char *args[], int num)
 {
 	if (num > 1)
@@ -1611,6 +1625,7 @@ static CommandLineParam paramsForEngineInit[] =
 	// TheSuperHackers @feature xezon 03/08/2025 Force full viewport for 'Control Bar Pro' Addons like GenTool did it.
 	{ "-forcefullviewport", parseFullViewport },
 	{ "-cameraHeightScale", parseCameraHeightScale },
+	{ "-clientMod", parseClientMod },
 
 	// TheSuperHackers @feature Dedicated server skirmish and netcode options (available in Release builds).
 	{ "-map", parseMapName },

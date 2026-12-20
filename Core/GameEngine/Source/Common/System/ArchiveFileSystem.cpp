@@ -115,6 +115,43 @@ ArchiveFileSystem::~ArchiveFileSystem()
 	}
 }
 
+// TheSuperHackers @feature QA 2026-12-20 Remove every file entry that points at this archive, so a same-named
+// GenLauncher addon/patch archive fully replaces it (GenLauncher copies the addon file over the mod file).
+void ArchiveFileSystem::unloadFromDirectoryTree(ArchiveFile *archiveFile)
+{
+	if (archiveFile == nullptr)
+		return;
+
+	FilenameList filenameList;
+	archiveFile->getFileListInDirectory("", "", "*", filenameList, TRUE);
+
+	for (FilenameListIter it = filenameList.begin(); it != filenameList.end(); ++it)
+	{
+		ArchivedDirectoryInfo *dirInfo = &m_rootDirectory;
+		AsciiString token;
+		AsciiString tokenizer = *it;
+		tokenizer.toLower();
+		tokenizer.nextToken(&token, "\\/");
+		while (dirInfo != nullptr && !tokenizer.isEmpty())
+		{
+			ArchivedDirectoryInfoMap::iterator dirIt = dirInfo->m_directories.find(token);
+			dirInfo = (dirIt == dirInfo->m_directories.end()) ? nullptr : &dirIt->second;
+			tokenizer.nextToken(&token, "\\/");
+		}
+		if (dirInfo == nullptr)
+			continue;
+
+		std::pair<ArchivedFileLocationMap::iterator, ArchivedFileLocationMap::iterator> range = dirInfo->m_files.equal_range(token);
+		for (ArchivedFileLocationMap::iterator fileIt = range.first; fileIt != range.second; )
+		{
+			if (fileIt->second == archiveFile)
+				fileIt = dirInfo->m_files.erase(fileIt);
+			else
+				++fileIt;
+		}
+	}
+}
+
 void ArchiveFileSystem::loadIntoDirectoryTree(ArchiveFile *archiveFile, Bool overwrite)
 {
 

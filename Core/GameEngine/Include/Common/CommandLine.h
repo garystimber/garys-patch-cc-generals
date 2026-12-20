@@ -40,6 +40,10 @@ public:
 	// TheSuperHackers @feature QA 2026-12-20 Client camera zoom-out (GenTool-style), 1.0 = original. Applied once after
 	// GameData (incl. the mod's) is final, so the multiplier never compounds on the -mod GameData re-read.
 	static float getCameraHeightScale();
+	// TheSuperHackers @feature QA 2026-12-20 -clientMod <dir>: GenLauncher addons/patches staged by the launcher. Loaded
+	// over the -mod archives on clients only and kept OUT of the mod fingerprint (art/text/hotkeys are client-side;
+	// gameplay changes still show up in the ThingTemplate part of the data hash).
+	static const char* getClientModDir();
 
 	// Returns true if command-line parsing consumed the zero-based argument index.
 	// The index excludes the executable name.

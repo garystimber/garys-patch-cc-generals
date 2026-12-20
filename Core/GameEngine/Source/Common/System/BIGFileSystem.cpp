@@ -36,6 +36,9 @@
 #include "Common/GameAudio.h"
 #include "Common/GameMemory.h"
 #include "Common/LocalFileSystem.h"
+#include "Common/CommandLine.h"
+#include <cstdio>
+#include <cstring>
 
 #if RTS_ZEROHOUR
 #include "Common/Registry.h"
@@ -370,6 +373,60 @@ void BIGFileSystem::loadMods()
 	if (Net::modFingerprint.count)
 		std::printf("[ModHash] archives=%u fingerprint=%08X\n",Net::modFingerprint.count,Net::modFingerprint.value);
 #endif
+
+	// TheSuperHackers @feature QA 2026-12-20 Client-only GenLauncher addons/patches (-clientMod), after the fingerprint
+	// so they never break the match compatibility check. Never on the dedicated server.
+	{
+		AsciiString clientDir = CommandLine::getClientModDir();
+		if (clientDir.isNotEmpty() && !TheGlobalData->m_dedicated && hasModArchives())
+		{
+			if (!clientDir.endsWith("\\") && !clientDir.endsWith("/"))
+				clientDir.concat('\\');
+
+			// "012_!Name.big" -> "!name.big": the launcher prefixes staged archives with their load order.
+			struct Local
+			{
+				static AsciiString baseName(const AsciiString& path)
+				{
+					const char* s = path.str();
+					const char* slash = strrchr(s, '\\');
+					const char* slash2 = strrchr(s, '/');
+					if (slash2 > slash) slash = slash2;
+					if (slash) s = slash + 1;
+					const char* p = s;
+					while (*p >= '0' && *p <= '9') ++p;
+					if (p != s && *p == '_') s = p + 1;
+					AsciiString name(s);
+					name.toLower();
+					return name;
+				}
+			};
+
+			FilenameList clientFiles;
+			TheLocalFileSystem->getFileListInDirectory(clientDir, "", "*.big", clientFiles, FALSE);
+			for (FilenameListIter it = clientFiles.begin(); it != clientFiles.end(); ++it)
+			{
+				AsciiString addonName = Local::baseName(*it);
+				for (ArchiveFileMap::iterator m = m_archiveFileMap.begin(); m != m_archiveFileMap.end(); ++m)
+				{
+					if (m_modArchives.count(m->second) && Local::baseName(m->first) == addonName)
+					{
+						std::printf("[ClientMod] %s replaces %s\n", it->str(), m->first.str());
+						unloadFromDirectoryTree(m->second);
+					}
+				}
+			}
+			Bool clientLoaded = loadArchiveFilesFromDirectoryInternal(clientDir, "*.big", TRUE, FALSE);
+			for (FilenameListIter it = clientFiles.begin(); it != clientFiles.end(); ++it)
+			{
+				ArchiveFileMap::iterator a = m_archiveFileMap.find(*it);
+				if (a != m_archiveFileMap.end())
+					markModArchive(a->second); // same priority over loose files as the mod itself
+			}
+			if (clientLoaded)
+				std::printf("[ClientMod] loaded %u client archive(s) from %s\n", (unsigned)clientFiles.size(), clientDir.str());
+		}
+	}
 	if (hasModArchives() && TheFileSystem != nullptr)
 	{
 		TheFileSystem->clearFileExistCache();

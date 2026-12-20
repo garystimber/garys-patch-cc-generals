@@ -2032,14 +2032,18 @@ namespace ZeroHourCoopLauncher
             }
 
             string stagedMod = "";
+            string stagedClientMod = "";
             try
             {
                 if (matchedMod != null && !string.IsNullOrEmpty(matchedMod.RelativeOrFullPath))
                 {
-                    // Game text language is client-only (strings/hotkeys), so it never affects the simulation.
-                    // Addons/patches ticked in GenLauncher are client-only too (art, text, hotkeys).
+                    // The mod itself is staged exactly like the server stages it, so the mod fingerprint in the
+                    // data hash matches. GenLauncher addons/patches and the game language (art, text, hotkeys)
+                    // go in a separate -clientMod layer that the game keeps out of that fingerprint.
+                    stagedMod = SystemHelper.StageMod(_cfg.GameDir, matchedMod.RelativeOrFullPath, null, AppendLog);
                     var addons = SystemHelper.ResolveClientAddons(_cfg.GameDir, matchedMod, _cfg.GameLanguage, AppendLog);
-                    stagedMod = SystemHelper.StageMod(_cfg.GameDir, matchedMod.RelativeOrFullPath, addons, AppendLog);
+                    if (addons.Count > 0)
+                        stagedClientMod = SystemHelper.StageMod(_cfg.GameDir, addons[0], addons.Skip(1), AppendLog);
                 }
             }
             catch (Exception ex)
@@ -2058,6 +2062,7 @@ namespace ZeroHourCoopLauncher
             if (_cfg.Windowed) sb.Append(" -win");
             sb.AppendFormat(" -xres {0} -yres {1}", _cfg.Width, _cfg.Height);
             if (!string.IsNullOrEmpty(stagedMod)) sb.AppendFormat(" -mod \"{0}\"", stagedMod);
+            if (!string.IsNullOrEmpty(stagedClientMod)) sb.AppendFormat(" -clientMod \"{0}\"", stagedClientMod);
             if (_cfg.CameraScale > 1.001)
                 sb.AppendFormat(" -cameraHeightScale {0}", _cfg.CameraScale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture));
 

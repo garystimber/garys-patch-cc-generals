@@ -377,7 +377,12 @@ See `docs/CTO2_WORK_ORDERS.md` (WO-1 desktop launch, WO-2 in-window parity, WO-3
   StageMod now mirrors GenLauncher: an addon archive with the same file name
   replaces the base one (the patch's empty !..._HotkeysOriginal_English.gib removes Contra's Data\Generals.str,
   which would otherwise override the Russian Data\English\Generals.csf). Vanilla ZH ships English only.
-  Staging order checked; in-game Russian text NOT yet verified.
+  v0.1.4 BUG: addons were staged INTO the -mod dir, so the mod fingerprint in the data hash differed from the
+  server ("FATAL: Data hash mismatch"). Fixed: the mod is staged exactly as on the server and the addons go in a
+  separate -clientMod dir, loaded after the fingerprint (BIGFileSystem::loadMods); a same-named client archive
+  unloads the mod archive from the directory tree (GenLauncher replacement). Verified locally 2026-12-20: server
+  plain Contra + client with Fog/Water/Props/Control Bar Pro/Russian -> dataHash 0x3B3DDBCF on both, match ran,
+  Control Bar Pro HUD + full viewport shown, camera 1.5x.
 - Camera zoom-out (Options → Camera zoom-out, launcher.json "cameraScale" 1.0..2.0): launcher passes
   -cameraHeightScale; GameEngine multiplies MaxCameraHeight once, after the final (mod) GameData. Client-only.
   GenTool itself cannot load (it patches the original game.dat 1.04 in memory); most of its features are native here.
