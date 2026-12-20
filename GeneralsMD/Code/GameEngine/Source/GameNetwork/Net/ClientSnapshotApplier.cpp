@@ -125,6 +125,25 @@ Object* ClientSnapshotApplier::displayContainerOf(const Object* obj) const
 	return parentObj;
 }
 
+Object* ClientSnapshotApplier::displayRiderOf(const Object* container) const
+{
+	if (!container || !isProxy(static_cast<uint32_t>(container->getID())))
+		return nullptr;
+	const auto it = m_riders.find(static_cast<uint32_t>(container->getID()));
+	if (it == m_riders.end() || !TheGameLogic)
+		return nullptr;
+	Object* rider = TheGameLogic->findObjectByID(static_cast<ObjectID>(it->second));
+	return (rider && !rider->isDestroyed()) ? rider : nullptr;
+}
+
+Object* ClientSnapshotApplier::displayRiddenBy(const Object* rider) const
+{
+	if (!rider || !rider->isKindOf(KINDOF_PORTABLE_STRUCTURE) || !isProxy(static_cast<uint32_t>(rider->getID())))
+		return nullptr;
+	Object* parent = displayContainerOf(rider);
+	return (parent && parent->getContain()) ? parent : nullptr;
+}
+
 Object* ClientSnapshotApplier::topDisplayContainerOf(Object* obj) const
 {
 	if (!obj || obj->isDestroyed()) return nullptr;
@@ -209,6 +228,7 @@ void ClientSnapshotApplier::reset()
 	m_statsFrames = 0;
 	m_cameraPositioned = false;
 	m_passengers.clear();
+	m_riders.clear();
 	m_proxies.clear();
 	m_recentOrigins = RecentEventOrigins{};
 	m_lastAppliedSeq = 0;
@@ -383,7 +403,18 @@ void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, cons
 	// Visibility is immediate. Group 4 follows the delayed render clock for live proxies,
 	// but ghosts have no presentation track so apply their ModelConditionFlags directly here.
 	rec.containedBy = state.containedBy;
-	const bool isContained = (state.containedBy != 0u);
+	// TheSuperHackers @bugfix QA 2026-12-20 Hide only what the container really encloses, like Object::onContainedBy.
+	// Overlord / Helix add-ons and payload turrets (Contra Superweapon Avenger) ride on top and stay visible.
+	bool isContained = (state.containedBy != 0u);
+	if (isContained && TheGameLogic)
+	{
+		Object* parent = TheGameLogic->findObjectByID(static_cast<ObjectID>(state.containedBy));
+		ContainModuleInterface* contain = parent ? parent->getContain() : nullptr;
+		// The client proxy is never really inside (its contain list is empty), so OverlordContain would answer
+		// "enclosing"; portable structures are exactly the riders it does not enclose.
+		if (contain && (obj->isKindOf(KINDOF_PORTABLE_STRUCTURE) || !contain->isEnclosingContainerFor(obj)))
+			isContained = false;
+	}
 	if (Drawable* draw = obj->getDrawable())
 	{
 		// Group 8: Container visibility (hide contained proxies so they do not float outside transports/buildings)
@@ -873,6 +904,16 @@ void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs
 		{
 			++it;
 		}
+	}
+
+	// Riding add-ons of every owner, for the Overlord-style draw modules (W3DOverlord*Draw / W3DDependencyModelDraw).
+	m_riders.clear();
+	for (const auto& s : objs)
+	{
+		if (!s.containedBy || s.containedBy == s.objectID || s.isGhost || !m_proxies.count(s.containedBy)) continue;
+		const Object* o = TheGameLogic ? TheGameLogic->findObjectByID(static_cast<ObjectID>(s.objectID)) : nullptr;
+		if (o && !o->isDestroyed() && o->isKindOf(KINDOF_PORTABLE_STRUCTURE))
+			m_riders[s.containedBy] = s.objectID;
 	}
 
 	// Build only after all proxies exist. Never run simulation containment on mirrors.

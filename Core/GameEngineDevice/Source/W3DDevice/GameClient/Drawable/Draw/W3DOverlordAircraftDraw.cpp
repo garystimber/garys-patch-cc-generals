@@ -41,6 +41,7 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "W3DDevice/GameClient/Module/W3DOverlordAircraftDraw.h"
+#include "W3DDevice/GameClient/Module/OverlordRider.h"
 
 
 
@@ -88,13 +89,10 @@ void W3DOverlordAircraftDraw::doDrawModule(const Matrix3D* transformMtx)
 	// Our big thing is that we get our specific passenger (the turret thing) and then wake it up and make it draw
 	// It depends on us because our renderObject is only made correct in the act of drawing.
 	Object *me = getDrawable()->getObject();
-	if( me &&
-		me->getContain() &&
-		me->getContain()->friend_getRider() &&
-		me->getContain()->friend_getRider()->getDrawable()
-		)
+	Object *rider = overlordRiderOf(me);
+	if( rider && rider->getDrawable() )
 	{
-		Drawable *riderDraw = me->getContain()->friend_getRider()->getDrawable();
+		Drawable *riderDraw = rider->getDrawable();
     if ( riderDraw )
     {
       TintEnvelope *env = getDrawable()->getColorTintEnvelope();
@@ -116,13 +114,10 @@ void W3DOverlordAircraftDraw::setHidden(Bool h)
 
 	// We need to hide our rider, since he won't realize he's being contained in a contained container
 	Object *me = getDrawable()->getObject();
-	if( me &&
-		me->getContain() &&
-		me->getContain()->friend_getRider() &&
-		me->getContain()->friend_getRider()->getDrawable()
-		)
+	Object *rider = overlordRiderOf(me);
+	if( rider && rider->getDrawable() )
 	{
-		me->getContain()->friend_getRider()->getDrawable()->setDrawableHidden(h);
+		rider->getDrawable()->setDrawableHidden(h);
 	}
 }
 

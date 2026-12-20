@@ -37,6 +37,7 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "W3DDevice/GameClient/Module/W3DDependencyModelDraw.h"
+#include "W3DDevice/GameClient/Module/OverlordRider.h"
 
 
 
@@ -100,8 +101,8 @@ void W3DDependencyModelDraw::doDrawModule(const Matrix3D* transformMtx)
 
 	  Drawable *theirDrawable = nullptr;
 
-	  if( me->getContainedBy() && !me->getContainedBy()->getContain()->isEnclosingContainerFor(me) )
-		  theirDrawable = me->getContainedBy()->getDrawable();
+	  if( Object* riddenBy = overlordRiddenBy(me) )
+		  theirDrawable = riddenBy->getDrawable();
 
     if( ! theirDrawable )
 		  return;
@@ -127,14 +128,12 @@ void W3DDependencyModelDraw::adjustTransformMtx(Matrix3D& mtx) const
 	const W3DDependencyModelDrawModuleData *md = getW3DDependencyModelDrawModuleData();
 
 	if( md->m_attachToDrawableBoneInContainer.isNotEmpty() &&
-		me &&
-		me->getContainedBy() &&
-		!me->getContainedBy()->getContain()->isEnclosingContainerFor(me)
+		overlordRiddenBy(me)
 		)
 	{
 		// If we are currently "riding on", then our client position is determined by the client position of
 		// a particular bone in our container object.  Our logic position is updated by OpenContain.
-		const Drawable *theirDrawable = me->getContainedBy()->getDrawable();
+		const Drawable *theirDrawable = overlordRiddenBy(me)->getDrawable();
 		if( theirDrawable )
 		{
 			Matrix3D theirBoneMtx;

@@ -460,3 +460,26 @@ Set `ZH_TICK_PROBE=1` only for `node scripts/net-team-events.cjs --no-dump`. Ins
 - Lobby slot "startPos" (1-based, 0 = random); reset on map change; sent to the server as kind:faction[@team][#pos].
 - DedicatedServer parses "#pos" -> GameSlot::setStartPos(pos-1). Verified: Alpine Assault #1 = top, #2 = bottom.
 - Maps without a .tga (e.g. Armored Fury) show "?" with the spots. Online VDS (manager.js) does not store startPos yet.
+
+## Unit workshop + Contra X visual fixes (Claude, 2026-12-20, uncommitted at time of writing)
+**Workshop (QA build only, compiled out of shipped exe).** `scripts/workshop.ps1 [-Mod <stage dir>] [-Map ...] [-Players human:usa_superweapon,easy:china]`
+starts a QA dedicated server (API 19110) and a windowed client (API 19111). Then `Import-Module scripts/lib/Workshop.psm1` and:
+- `Send-Ws players` - player indexes (0 neutral, 1 civilian, 2 first human, 3+ next slots).
+- `Send-Ws templates @{side='SupW'; category='vehicle'}` - buildable templates.
+- `Send-Ws spawn @{template=...; owner=2; x=; y=; count=; angle=; veterancy=}` -> ids.
+- `Send-Ws order @{ids=@(..); action='move|attack|forceattack|attackpos|guard|stop|enter'; target=; x=; y=}`.
+- `Send-Ws power`, `owner` (capture/defect), `damage`, `kill`, `money`, `rank`, `science`, `upgrade @{id=; name=}`, `clear`.
+- `Show-WsSide <prefix> <x> <y>` spawns every unit of one side in a grid.
+- Client `objects.list` now reports `drawHidden`, `drawShrouded`, `selColor`, `tintColor`; `render.stats` reports `timeScale/logicFps/updateFps`.
+
+**Fixed (verified on the client in the workshop):**
+- Captured buildings turned black: the capture flash (`TintEnvelope` decay) overshot zero and ran away to a large
+  negative tint because the client steps tint at timeScale 0.25 (30 logic fps / 120 render fps). Decay now rests once the
+  color crosses zero (`Drawable.cpp`). Captured barracks now show normally.
+- Overlord-style riders invisible on the client (USA Superweapon Avenger/"AA humvee" turret, China Overlord Gattling /
+  Propaganda / Nuke RL add-ons, Helix add-ons): client proxies have empty contain lists, so riders were hidden as
+  "contained" and never woken by the W3DOverlord*Draw modules. `ClientSnapshotApplier` keeps a container->rider map,
+  portable structures are never hidden as contained, and the draw modules use `OverlordRider.h`.
+
+**Still open from the 2026-12-20 Contra X report:** idle-worker button, heal/hacker animations, stealth look, full
+per-unit particle/animation inventory.

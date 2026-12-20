@@ -59,6 +59,16 @@
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/UpdateModule.h"
 #include "GameLogic/Object.h"
+#include "Common/Science.h"
+#include "Common/SpecialPower.h"
+#include "Common/Team.h"
+#include "Common/ThingFactory.h"
+#include "GameLogic/AI.h"
+#include "GameLogic/AIPathfind.h"
+#include "GameLogic/TerrainLogic.h"
+#include "GameLogic/Weapon.h"
+#include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameNetwork/Net/ClientSnapshotApplier.h"
 #include "GameNetwork/Net/NetClient.h"
 
@@ -625,9 +635,263 @@ std::string serializeObject(const Object* obj, bool serverMode)
 		os << ",\"rallyPoint\":{\"x\":" << jsonNum(rally->x) << ",\"y\":" << jsonNum(rally->y) << ",\"z\":" << jsonNum(rally->z) << "}";
 	else
 		os << ",\"rallyPoint\":null";
+	if (const Drawable* draw = obj->getDrawable())
+		os << ",\"drawHidden\":" << (draw->isDrawableEffectivelyHidden() ? "true" : "false")
+		   << ",\"drawShrouded\":" << (const_cast<Drawable*>(draw)->getFullyObscuredByShroud() ? "true" : "false");
+	if (const Drawable* d2 = obj->getDrawable()) { const Vector3* sc = d2->getSelectionColor(); const Vector3* tc = d2->getTintColor();
+		if (sc) os << ",\"selColor\":[" << sc->X << "," << sc->Y << "," << sc->Z << "]";
+		if (tc) os << ",\"tintColor\":[" << tc->X << "," << tc->Y << "," << tc->Z << "]"; }
+	else
+		os << ",\"drawHidden\":null";
 
 	os << "}";
 	return os.str();
+}
+
+// ---- Workshop (QA 2026-12-20) ----
+Player* wsPlayer(int index)
+{
+	if (!ThePlayerList) return nullptr;
+	if (index < 0) return ThePlayerList->getNeutralPlayer();
+	return index < ThePlayerList->getPlayerCount() ? ThePlayerList->getNthPlayer(index) : nullptr;
+}
+
+std::vector<Object*> wsObjects(const JVal& args)
+{
+	std::vector<Object*> out;
+	auto add = [&out](double v) { if (Object* o = TheGameLogic->findObjectByID(static_cast<ObjectID>(v))) if (!o->isEffectivelyDead()) out.push_back(o); };
+	if (const JVal* ids = args.get("ids"))
+	{
+		if (ids->type == JVal::Array) for (const JVal& v : ids->arr) { if (v.type == JVal::Number) add(v.n); }
+	}
+	if (args.has("id")) add(args.num("id"));
+	return out;
+}
+
+Coord3D wsPos(const JVal& args, const char* kx = "x", const char* ky = "y")
+{
+	Coord3D p;
+	p.x = static_cast<Real>(args.num(kx));
+	p.y = static_cast<Real>(args.num(ky));
+	p.z = TheTerrainLogic ? TheTerrainLogic->getGroundHeight(p.x, p.y) : 0.0f;
+	return p;
+}
+
+const char* wsCategory(const ThingTemplate* t)
+{
+	if (t->isKindOf(KINDOF_STRUCTURE)) return "structure";
+	if (t->isKindOf(KINDOF_INFANTRY)) return "infantry";
+	if (t->isKindOf(KINDOF_AIRCRAFT)) return "aircraft";
+	if (t->isKindOf(KINDOF_VEHICLE)) return "vehicle";
+	return "other";
+}
+
+bool workshopCommand(const std::string& cmd, const JVal& args, std::ostringstream& os, std::string& err)
+{
+	if (!TheGameLogic || !TheThingFactory) { err = "game not running"; return false; }
+
+	// ws.templates {side?, filter?, category?, all?} - buildable things (what a player can make) unless all=true.
+	if (cmd == "ws.templates")
+	{
+		const std::string side = args.str("side"), filter = args.str("filter"), cat = args.str("category");
+		const bool all = args.flag("all");
+		os << "[";
+		bool first = true;
+		for (const ThingTemplate* t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate())
+		{
+			if (!all && (t->friend_getBuildCost() <= 0 || t->getBuildable() != BSTATUS_YES)) continue;
+			if (!side.empty() && !iequals(side, t->getDefaultOwningSide().str())) continue;
+			if (!filter.empty())
+			{
+				std::string n = t->getName().str(), f = filter;
+				std::transform(n.begin(), n.end(), n.begin(), ::tolower);
+				std::transform(f.begin(), f.end(), f.begin(), ::tolower);
+				if (n.find(f) == std::string::npos) continue;
+			}
+			if (!cat.empty() && !iequals(cat, wsCategory(t))) continue;
+			os << (first ? "" : ",") << "{\"name\":" << jsonEscape(t->getName().str())
+			   << ",\"side\":" << jsonEscape(t->getDefaultOwningSide().str())
+			   << ",\"category\":\"" << wsCategory(t) << "\",\"cost\":" << t->friend_getBuildCost() << "}";
+			first = false;
+		}
+		os << "]";
+		return true;
+	}
+
+	// ws.players - index, side and name of every player (owner ids for the other commands; -1 = neutral).
+	if (cmd == "ws.players")
+	{
+		os << "[";
+		for (Int i = 0; ThePlayerList && i < ThePlayerList->getPlayerCount(); ++i)
+		{
+			const Player* p = ThePlayerList->getNthPlayer(i);
+			os << (i ? "," : "") << "{\"index\":" << i << ",\"side\":" << jsonEscape(p->getSide().str())
+			   << ",\"neutral\":" << (p == ThePlayerList->getNeutralPlayer() ? "true" : "false") << "}";
+		}
+		os << "]";
+		return true;
+	}
+
+	// ws.spawn {template, owner, x, y, count=1, spacing=40, angle=0, veterancy=0}
+	if (cmd == "ws.spawn")
+	{
+		const std::string name = args.str("template");
+		const ThingTemplate* t = TheThingFactory->findTemplate(AsciiString(name.c_str()));
+		if (!t) { err = "unknown template: " + name; return false; }
+		Player* owner = wsPlayer(args.i32("owner", 0));
+		if (!owner || !owner->getDefaultTeam()) { err = "bad owner"; return false; }
+		const int count = std::max(1, std::min(64, args.i32("count", 1)));
+		const Real spacing = static_cast<Real>(args.num("spacing", 40.0));
+		const int perRow = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(count)))));
+		const Coord3D base = wsPos(args);
+		const int vet = args.i32("veterancy", 0);
+		os << "[";
+		for (int i = 0; i < count; ++i)
+		{
+			Object* obj = TheThingFactory->newObject(t, owner->getDefaultTeam());
+			if (!obj) { err = "newObject failed"; return false; }
+			Coord3D p = base;
+			p.x += (i % perRow) * spacing;
+			p.y += (i / perRow) * spacing;
+			p.z = TheTerrainLogic ? TheTerrainLogic->getGroundHeight(p.x, p.y) : p.z;
+			obj->setOrientation(static_cast<Real>(args.num("angle", 0.0)));
+			obj->setPosition(&p);
+			if (obj->isKindOf(KINDOF_STRUCTURE) && TheAI && TheAI->pathfinder())
+				TheAI->pathfinder()->addObjectToPathfindMap(obj);
+			if (vet > 0 && obj->getExperienceTracker())
+				obj->getExperienceTracker()->setVeterancyLevel(static_cast<VeterancyLevel>(std::min(3, vet)));
+			os << (i ? "," : "") << obj->getID();
+		}
+		os << "]";
+		return true;
+	}
+
+	// ws.order {ids|id, action: move|attack|forceattack|attackpos|guard|stop|enter, target?, x?, y?}
+	if (cmd == "ws.order")
+	{
+		const std::vector<Object*> objs = wsObjects(args);
+		if (objs.empty()) { err = "no live objects in ids/id"; return false; }
+		const std::string action = args.str("action", "move");
+		Object* target = args.has("target") ? TheGameLogic->findObjectByID(static_cast<ObjectID>(args.num("target"))) : nullptr;
+		const Coord3D pos = wsPos(args);
+		int ordered = 0;
+		for (Object* o : objs)
+		{
+			AIUpdateInterface* ai = o->getAIUpdateInterface();
+			if (!ai) continue;
+			if (action == "move") ai->aiMoveToPosition(&pos, CMD_FROM_SCRIPT);
+			else if (action == "attack" && target) ai->aiAttackObject(target, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
+			else if (action == "forceattack" && target) ai->aiForceAttackObject(target, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
+			else if (action == "attackpos") ai->aiAttackPosition(&pos, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
+			else if (action == "guard") ai->aiGuardPosition(&pos, GUARDMODE_NORMAL, CMD_FROM_SCRIPT);
+			else if (action == "enter" && target) ai->aiEnter(target, CMD_FROM_SCRIPT);
+			else if (action == "stop") ai->aiIdle(CMD_FROM_SCRIPT);
+			else { err = "bad action or missing target: " + action; return false; }
+			++ordered;
+		}
+		os << "{\"ordered\":" << ordered << "}";
+		return true;
+	}
+
+	// ws.power {id, power, target?|x,y} - fire a special power / ability (CaptureBuilding, hacker, superweapons...).
+	if (cmd == "ws.power")
+	{
+		const std::vector<Object*> objs = wsObjects(args);
+		const std::string pname = args.str("power");
+		const SpecialPowerTemplate* sp = TheSpecialPowerStore ? TheSpecialPowerStore->findSpecialPowerTemplate(AsciiString(pname.c_str())) : nullptr;
+		if (objs.empty() || !sp) { err = "need a live id and a known power"; return false; }
+		SpecialPowerModuleInterface* m = objs[0]->getSpecialPowerModule(sp);
+		if (!m) { err = "object has no module for " + pname; return false; }
+		if (args.has("target"))
+		{
+			Object* target = TheGameLogic->findObjectByID(static_cast<ObjectID>(args.num("target")));
+			if (!target) { err = "target not found"; return false; }
+			m->doSpecialPowerAtObject(target, 0);
+		}
+		else if (args.has("x"))
+		{
+			const Coord3D pos = wsPos(args);
+			m->doSpecialPowerAtLocation(&pos, 0.0f, 0);
+		}
+		else
+			m->doSpecialPower(0);
+		os << "{\"fired\":true}";
+		return true;
+	}
+
+	// ws.owner {ids|id, owner} - instant capture / defect.
+	if (cmd == "ws.owner")
+	{
+		Player* p = wsPlayer(args.i32("owner", 0));
+		if (!p) { err = "bad owner"; return false; }
+		int n = 0;
+		for (Object* o : wsObjects(args)) { o->defect(p->getDefaultTeam(), 0); ++n; }
+		os << "{\"changed\":" << n << "}";
+		return true;
+	}
+
+	// ws.damage {ids|id, amount} (negative heals), ws.kill {ids|id}
+	if (cmd == "ws.damage" || cmd == "ws.kill")
+	{
+		int n = 0;
+		for (Object* o : wsObjects(args))
+		{
+			if (cmd == "ws.kill") o->kill();
+			else if (BodyModuleInterface* body = o->getBodyModule())
+				body->internalChangeHealth(-static_cast<Real>(args.num("amount", 100.0)));
+			++n;
+		}
+		os << "{\"affected\":" << n << "}";
+		return true;
+	}
+
+	// ws.money {owner, amount}, ws.rank {owner, level}, ws.science {owner, name}, ws.upgrade {owner|id, name}
+	if (cmd == "ws.money" || cmd == "ws.rank" || cmd == "ws.science" || cmd == "ws.upgrade")
+	{
+		Player* p = wsPlayer(args.i32("owner", 0));
+		if (!p) { err = "bad owner"; return false; }
+		if (cmd == "ws.money") p->getMoney()->deposit(static_cast<UnsignedInt>(std::max(0, args.i32("amount", 10000))), FALSE);
+		else if (cmd == "ws.rank") { if (!p->setRankLevel(args.i32("level", 5))) { err = "setRankLevel failed"; return false; } }
+		else if (cmd == "ws.science")
+		{
+			const ScienceType s = TheScienceStore ? TheScienceStore->getScienceFromInternalName(AsciiString(args.str("name").c_str())) : SCIENCE_INVALID;
+			if (s == SCIENCE_INVALID || !p->grantScience(s)) { err = "science not granted"; return false; }
+		}
+		else
+		{
+			const UpgradeTemplate* u = TheUpgradeCenter ? TheUpgradeCenter->findUpgrade(AsciiString(args.str("name").c_str())) : nullptr;
+			if (!u) { err = "unknown upgrade"; return false; }
+			const std::vector<Object*> objs = wsObjects(args);
+			if (!objs.empty()) for (Object* o : objs) o->giveUpgrade(u);
+			else p->addUpgrade(u, UPGRADE_STATUS_COMPLETE);
+		}
+		os << "{\"ok\":true}";
+		return true;
+	}
+
+	// ws.clear {owner?, structures?} - remove units (infantry, vehicles, aircraft) of a player or of everyone; structures=true also removes buildings.
+	if (cmd == "ws.clear")
+	{
+		const int ownerIdx = args.i32("owner", -2);
+		const bool structures = args.flag("structures"); // off by default: removing the base ends the match
+		int n = 0;
+		for (Object* o = TheGameLogic->getFirstObject(); o; o = o->getNextObject())
+		{
+			if (o->isEffectivelyDead() || o->isKindOf(KINDOF_PROJECTILE)) continue;
+			const Player* p = o->getControllingPlayer();
+			if (ownerIdx == -2 || (p && p->getPlayerIndex() == ownerIdx))
+			{
+				if (!o->isKindOf(KINDOF_INFANTRY) && !o->isKindOf(KINDOF_VEHICLE) && !o->isKindOf(KINDOF_AIRCRAFT) && !(structures && o->isKindOf(KINDOF_STRUCTURE))) continue;
+				TheGameLogic->destroyObject(o);
+				++n;
+			}
+		}
+		os << "{\"removed\":" << n << "}";
+		return true;
+	}
+
+	err = "unknown workshop command: " + cmd;
+	return false;
 }
 
 } // anonymous namespace
@@ -1303,6 +1567,20 @@ struct TestApi::Impl
 			return;
 		}
 
+		// TheSuperHackers @feature QA 2026-12-20 Workshop: spawn and drive any unit on the authoritative server so its
+		// animations, particles and status looks can be checked on the clients (scripts/workshop.ps1). QA builds only.
+		if (cmd.compare(0, 3, "ws.") == 0)
+		{
+			if (!serverMode) { enqueueReply(sock, buildReply(id, false, "", "workshop commands run on the dedicated server")); return; }
+			std::string err;
+			std::ostringstream os;
+			if (workshopCommand(cmd, args, os, err))
+				enqueueReply(sock, buildReply(id, true, os.str()));
+			else
+				enqueueReply(sock, buildReply(id, false, "", err.c_str()));
+			return;
+		}
+
 		// ---- Shared / Client state queries ----
 		if (cmd == "state.summary")
 		{
@@ -1552,7 +1830,10 @@ struct TestApi::Impl
 			   << ",\"width\":" << rs.width
 			   << ",\"height\":" << rs.height
 			   << ",\"d3d8Module\":" << (d3dStr.empty() ? "null" : jsonEscape(d3dStr))
-			   << ",\"thirdPartyD3d8\":" << (thirdParty ? "true" : "false") << "}";
+			   << ",\"thirdPartyD3d8\":" << (thirdParty ? "true" : "false")
+			   << ",\"timeScale\":" << TheFramePacer->getActualLogicTimeScaleOverFpsRatio()
+			   << ",\"logicFps\":" << TheFramePacer->getActualLogicTimeScaleFps()
+			   << ",\"updateFps\":" << TheFramePacer->getUpdateFps() << "}";
 			enqueueReply(sock, buildReply(id, true, os.str()));
 			return;
 		}

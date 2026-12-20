@@ -46,6 +46,10 @@ public:
 	bool isProxy(uint32_t id) const;
 	bool isDisplayContained(const Object* obj) const;
 	Object* displayContainerOf(const Object* obj) const;
+	// TheSuperHackers @bugfix QA 2026-12-20 Client proxies are never really contained: the riding add-on (portable structure)
+	// of an Overlord-style container, or of the container itself, from the mirrored containedBy. Null for non-proxies.
+	Object* displayRiderOf(const Object* container) const;
+	Object* displayRiddenBy(const Object* rider) const;
 	Object* topDisplayContainerOf(Object* obj) const;
 
 	// Apply the latest snapshot held by client if newer than the last applied sequence.
@@ -106,6 +110,7 @@ private:
 
 	std::unordered_map<uint32_t, ProxyRecord> m_proxies;
 	std::unordered_map<uint32_t,std::vector<uint32_t>> m_passengers;
+	std::unordered_map<uint32_t,uint32_t> m_riders; // container id -> riding portable structure id (any owner)
 	RecentEventOrigins m_recentOrigins;
 	double m_renderFrame = -1;
 	float m_statsTime = 0;

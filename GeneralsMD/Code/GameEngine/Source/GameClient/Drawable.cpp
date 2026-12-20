@@ -5539,7 +5539,11 @@ void TintEnvelope::update()
 		{
 			const Vector3 decayRate = m_decayRate * timeScale;
 
-			if (decayRate.Length() > m_currentColor.Length() || m_currentColor.Length() <= FADE_RATE_EPSILON)
+			// TheSuperHackers @bugfix QA 2026-12-20 Also rest once the color has crossed zero (it points along the decay
+			// rate). Variable time steps could step past zero and then run away to a large negative tint, which turned
+			// captured buildings black on the netcode client.
+			if (decayRate.Length() > m_currentColor.Length() || m_currentColor.Length() <= FADE_RATE_EPSILON ||
+				Vector3::Dot_Product(m_currentColor, m_decayRate) >= 0.0f)
 			{
 				// We are at rest
 				m_envState = ENVELOPE_STATE_REST;
