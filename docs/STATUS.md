@@ -366,6 +366,21 @@ See `docs/CTO2_WORK_ORDERS.md` (WO-1 desktop launch, WO-2 in-window parity, WO-3
   mismatches, 0 resyncs.
 - Launcher languages: English, Russian, Ukrainian, Kazakh (Options → Language, switches live, saved in
   launcher.json; first run follows Windows). Strings live in tools/CoopLauncher/Loc.cs.
+- GenLauncher integration: any mod GenLauncher installed under GLM\<Mod>\<Version> is listed and playable;
+  the addons/patches ticked in GenLauncher (.GenLauncherFolder\GenLauncherCfg.yaml: group IsSelected + version
+  IsSelected + Installed, DependenceName = mod) are staged on top of the mod for the CLIENT only
+  (SystemHelper.GetGenLauncherSelections / ResolveClientAddons). Checked the installed Contra addons: art/text
+  only (Fog, Water incl. Water.ini + 2 map.ini water blocks, Extra Building Props); our netcode compares no INI
+  CRC (only the unused GameSpy lobby does), so this cannot desync. Server stages the plain mod.
+- Game language (Options → Game language, launcher.json "gameLanguage"): "" = as in GenLauncher (default),
+  "english" = drop language patches, "russian" = Contra's "Russian language and Legacy hotkeys" patch.
+  StageMod now mirrors GenLauncher: an addon archive with the same file name
+  replaces the base one (the patch's empty !..._HotkeysOriginal_English.gib removes Contra's Data\Generals.str,
+  which would otherwise override the Russian Data\English\Generals.csf). Vanilla ZH ships English only.
+  Staging order checked; in-game Russian text NOT yet verified.
+- Camera zoom-out (Options → Camera zoom-out, launcher.json "cameraScale" 1.0..2.0): launcher passes
+  -cameraHeightScale; GameEngine multiplies MaxCameraHeight once, after the final (mod) GameData. Client-only.
+  GenTool itself cannot load (it patches the original game.dat 1.04 in memory); most of its features are native here.
 - Release pipeline: .github/workflows/coop-release.yml runs on every push to main of the public repo:
   builds win32-netcode (shared reusable-build-toolchain.yml), stamps the launcher as v<VERSION>.<run number>
   (tools/CoopLauncher/VERSION, via LAUNCHER_VERSION), packages the friend ZIP with -Public and publishes it

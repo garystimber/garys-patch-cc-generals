@@ -37,6 +37,9 @@ public:
 	static void parseCommandLineForEngineInit();
 	// TheSuperHackers @bugfix QA 2026-12-19 Re-apply engine-init options after GameData.ini is re-read from a -mod.
 	static void reapplyCommandLineForEngineInit();
+	// TheSuperHackers @feature QA 2026-12-20 Client camera zoom-out (GenTool-style), 1.0 = original. Applied once after
+	// GameData (incl. the mod's) is final, so the multiplier never compounds on the -mod GameData re-read.
+	static float getCameraHeightScale();
 
 	// Returns true if command-line parsing consumed the zero-based argument index.
 	// The index excludes the executable name.

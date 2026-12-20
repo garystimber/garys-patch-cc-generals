@@ -24,6 +24,8 @@ namespace ZeroHourCoopLauncher
         public bool Windowed { get; set; } = true;
         public bool AutoLaunch { get; set; } = true;
         public string Language { get; set; } = ""; // en, ru, uk, kk; empty = follow Windows
+        public double CameraScale { get; set; } = 1.0; // client zoom-out multiplier, 1.0 = original
+        public string GameLanguage { get; set; } = ""; // "" = as ticked in GenLauncher; "english"; "russian" (Contra patch)
     }
 
     public sealed class LobbySlotInfo
@@ -373,6 +375,8 @@ namespace ZeroHourCoopLauncher
                 cfg.Windowed = GetBool(dict, "windowed", cfg.Windowed);
                 cfg.AutoLaunch = GetBool(dict, "autoLaunch", cfg.AutoLaunch);
                 cfg.Language = GetStr(dict, "language", cfg.Language);
+                cfg.GameLanguage = GetStr(dict, "gameLanguage", cfg.GameLanguage);
+                double cs; if (double.TryParse(GetStr(dict, "cameraScale", ""), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out cs)) cfg.CameraScale = Math.Max(1.0, Math.Min(2.0, cs));
             }
             catch { }
             return cfg;
@@ -393,6 +397,8 @@ namespace ZeroHourCoopLauncher
             sb.AppendFormat("  \"height\": {0},\r\n", cfg.Height);
             sb.AppendFormat("  \"windowed\": {0},\r\n", cfg.Windowed ? "true" : "false");
             sb.AppendFormat("  \"language\": {0},\r\n", JsonEscape(cfg.Language ?? ""));
+            sb.AppendFormat("  \"gameLanguage\": {0},\r\n", JsonEscape(cfg.GameLanguage ?? ""));
+            sb.AppendFormat("  \"cameraScale\": {0},\r\n", JsonEscape(cfg.CameraScale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)));
             sb.AppendFormat("  \"autoLaunch\": {0}", cfg.AutoLaunch ? "true" : "false");
             if (!string.IsNullOrWhiteSpace(cfg.AdminToken))
                 sb.AppendFormat(",\r\n  \"adminToken\": {0}\r\n", JsonEscape(cfg.AdminToken));

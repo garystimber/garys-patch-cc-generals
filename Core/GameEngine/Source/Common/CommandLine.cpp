@@ -171,6 +171,27 @@ Int parseFullViewport(char *args[], int num)
 	return 1;
 }
 
+// TheSuperHackers @feature QA 2026-12-20 -cameraHeightScale <1.0..2.0>: multiplies the max camera height (zoom-out).
+// Camera is client-only (the dedicated server never sees it), so it cannot desync.
+static float s_cameraHeightScale = 1.0f;
+
+float CommandLine::getCameraHeightScale()
+{
+	return s_cameraHeightScale;
+}
+
+Int parseCameraHeightScale(char *args[], int num)
+{
+	if (num > 1)
+	{
+		float v = (float)atof(args[1]);
+		if (v < 1.0f) v = 1.0f;
+		if (v > 2.0f) v = 2.0f;
+		s_cameraHeightScale = v;
+	}
+	return 2;
+}
+
 #if defined(RTS_DEBUG)
 
 //=============================================================================
@@ -1589,6 +1610,7 @@ static CommandLineParam paramsForEngineInit[] =
 
 	// TheSuperHackers @feature xezon 03/08/2025 Force full viewport for 'Control Bar Pro' Addons like GenTool did it.
 	{ "-forcefullviewport", parseFullViewport },
+	{ "-cameraHeightScale", parseCameraHeightScale },
 
 	// TheSuperHackers @feature Dedicated server skirmish and netcode options (available in Release builds).
 	{ "-map", parseMapName },

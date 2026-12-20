@@ -501,6 +501,13 @@ void GameEngine::init()
 			TheWritableGlobalData->parseCustomDefinition();
 		}
 
+		// TheSuperHackers @feature QA 2026-12-20 Client camera zoom-out from the launcher, on top of the final GameData.
+		if (CommandLine::getCameraHeightScale() > 1.0f)
+		{
+			TheWritableGlobalData->m_maxCameraHeight *= CommandLine::getCameraHeightScale();
+			DEBUG_LOG(("Camera height scale %.2f -> MaxCameraHeight %.1f", CommandLine::getCameraHeightScale(), TheGlobalData->m_maxCameraHeight));
+		}
+
 		// doesn't require resets so just create a single instance here.
 		TheGameLODManager = MSGNEW("GameEngineSubsystem") GameLODManager;
 		TheGameLODManager->init();

@@ -654,7 +654,7 @@ namespace ZeroHourCoopLauncher
 
             // TheSuperHackers @feature QA 2026-12-19 Launcher language: English, Russian, Ukrainian, Kazakh.
             var langRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
-            var langLbl = MakeLabel(L.T("Language"), 8);
+            var langLbl = MakeLabel(L.T("Launcher language"), 8);
             langLbl.Width = 130;
             langRow.Children.Add(langLbl);
             var cmbLang = new ComboBox { Width = 160, Height = 30 };
@@ -669,6 +669,74 @@ namespace ZeroHourCoopLauncher
             };
             langRow.Children.Add(cmbLang);
             sp.Children.Add(langRow);
+
+            // TheSuperHackers @feature QA 2026-12-20 Game language: original English, or Russian through
+            // Contra's GenLauncher patch. Vanilla Zero Hour only ships English, so Russian is Contra-only.
+            var gLangRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+            var gLangLbl = MakeLabel(L.T("Game language"), 8);
+            gLangLbl.Width = 130;
+            gLangRow.Children.Add(gLangLbl);
+            bool ruAvailable = SystemHelper.HasLanguagePatch(_localMods, "russian");
+            var cmbGameLang = new ComboBox { Width = 160, Height = 30 };
+            cmbGameLang.Items.Add(new ComboBoxItem { Content = L.T("As in GenLauncher"), Tag = "" });
+            cmbGameLang.Items.Add(new ComboBoxItem { Content = "English", Tag = "english" });
+            cmbGameLang.Items.Add(new ComboBoxItem { Content = "Русский", Tag = "russian", IsEnabled = ruAvailable });
+            string gl = (_cfg.GameLanguage ?? "").ToLowerInvariant();
+            cmbGameLang.SelectedIndex = gl == "english" ? 1 : (gl == "russian" && ruAvailable) ? 2 : 0;
+            cmbGameLang.SelectionChanged += (s, e) =>
+            {
+                var item = cmbGameLang.SelectedItem as ComboBoxItem;
+                _cfg.GameLanguage = item != null ? (item.Tag as string ?? "") : "";
+                if (!_suppressUiEvents) SaveConfig();
+            };
+            gLangRow.Children.Add(cmbGameLang);
+            gLangRow.Children.Add(new TextBlock
+            {
+                Text = ruAvailable ? L.T("Contra only. Vanilla Zero Hour stays English.")
+                                   : L.T("Russian needs Contra's \"Russian language\" patch from GenLauncher."),
+                Foreground = Theme.TextMuted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 0, 0), TextWrapping = TextWrapping.Wrap, MaxWidth = 330
+            });
+            sp.Children.Add(gLangRow);
+
+            // TheSuperHackers @feature QA 2026-12-20 Camera zoom-out (GenTool-style), passed as -cameraHeightScale.
+            var camRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+            var camLbl = MakeLabel(L.T("Camera zoom-out"), 8);
+            camLbl.Width = 130;
+            camRow.Children.Add(camLbl);
+            var cmbCam = new ComboBox { Width = 160, Height = 30 };
+            var camSteps = new[] { 1.0, 1.25, 1.5, 1.75, 2.0 };
+            foreach (var st in camSteps)
+                cmbCam.Items.Add(new ComboBoxItem { Content = st <= 1.0 ? L.T("Original") : string.Format("+{0}%", (int)Math.Round((st - 1.0) * 100)), Tag = st });
+            int camIdx = 0;
+            for (int i = 0; i < camSteps.Length; i++) if (Math.Abs(camSteps[i] - _cfg.CameraScale) < 0.01) camIdx = i;
+            cmbCam.SelectedIndex = camIdx;
+            cmbCam.SelectionChanged += (s, e) =>
+            {
+                var item = cmbCam.SelectedItem as ComboBoxItem;
+                _cfg.CameraScale = item != null ? (double)item.Tag : 1.0;
+                if (!_suppressUiEvents) SaveConfig();
+            };
+            camRow.Children.Add(cmbCam);
+            camRow.Children.Add(new TextBlock
+            {
+                Text = L.T("Only your screen. Original = like the unmodded game."),
+                Foreground = Theme.TextMuted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 0, 0), TextWrapping = TextWrapping.Wrap, MaxWidth = 330
+            });
+
+            // What GenLauncher has ticked for the installed mods, so players see it is picked up.
+            var glPicks = _localMods.Where(m => !string.IsNullOrEmpty(m.RelativeOrFullPath))
+                .SelectMany(m => SystemHelper.GetGenLauncherSelections(_cfg.GameDir, m))
+                .Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            sp.Children.Add(new TextBlock
+            {
+                Text = glPicks.Count > 0 ? L.F("From GenLauncher: {0}", string.Join(", ", glPicks.ToArray()))
+                                         : L.T("From GenLauncher: no addons or patches ticked."),
+                Foreground = Theme.TextMuted, FontSize = 12, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(130, -4, 0, 12)
+            });
+            sp.Children.Add(camRow);
 
             _chkWindowed = new CheckBox { Content = L.T("Windowed"), Margin = new Thickness(0, 0, 0, 8) };
             _chkAutoLaunch = new CheckBox { Content = L.T("Open the game when the match starts"), Margin = new Thickness(0, 0, 0, 14) };
@@ -1967,7 +2035,12 @@ namespace ZeroHourCoopLauncher
             try
             {
                 if (matchedMod != null && !string.IsNullOrEmpty(matchedMod.RelativeOrFullPath))
-                    stagedMod = SystemHelper.StageMod(_cfg.GameDir, matchedMod.RelativeOrFullPath, null, AppendLog);
+                {
+                    // Game text language is client-only (strings/hotkeys), so it never affects the simulation.
+                    // Addons/patches ticked in GenLauncher are client-only too (art, text, hotkeys).
+                    var addons = SystemHelper.ResolveClientAddons(_cfg.GameDir, matchedMod, _cfg.GameLanguage, AppendLog);
+                    stagedMod = SystemHelper.StageMod(_cfg.GameDir, matchedMod.RelativeOrFullPath, addons, AppendLog);
+                }
             }
             catch (Exception ex)
             {
@@ -1985,6 +2058,8 @@ namespace ZeroHourCoopLauncher
             if (_cfg.Windowed) sb.Append(" -win");
             sb.AppendFormat(" -xres {0} -yres {1}", _cfg.Width, _cfg.Height);
             if (!string.IsNullOrEmpty(stagedMod)) sb.AppendFormat(" -mod \"{0}\"", stagedMod);
+            if (_cfg.CameraScale > 1.001)
+                sb.AppendFormat(" -cameraHeightScale {0}", _cfg.CameraScale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture));
 
             AppendLog("[Client] Launching: generalszh.exe " + sb);
             try

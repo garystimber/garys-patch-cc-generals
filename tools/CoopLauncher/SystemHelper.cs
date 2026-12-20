@@ -330,6 +330,140 @@ namespace ZeroHourCoopLauncher
             catch { }
         }
 
+        // TheSuperHackers @feature QA 2026-12-20 Game text language. Zero Hour picks its text from the installed
+        // language files; Contra ships Russian as a GenLauncher patch ("Russian language and Legacy hotkeys").
+        // Returns that patch folder for the given mod (same version first), or null if it is not installed.
+        public static string FindLanguagePatch(ModInfo mod, string gameLanguage)
+        {
+            if (mod == null || string.IsNullOrWhiteSpace(gameLanguage) || mod.Addons == null) return null;
+            var hits = mod.Addons.Where(a => a.Category == "Patch" && a.RelativePath != null &&
+                (a.DisplayName ?? "").IndexOf(gameLanguage, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+            var sameVer = hits.FirstOrDefault(a => !string.IsNullOrEmpty(mod.Version) &&
+                Path.GetFileName(a.RelativePath).Equals(mod.Version, StringComparison.OrdinalIgnoreCase));
+            var pick = sameVer ?? hits.FirstOrDefault();
+            return pick != null ? pick.RelativePath : null;
+        }
+
+        public static bool HasLanguagePatch(IEnumerable<ModInfo> mods, string gameLanguage)
+        {
+            return mods != null && mods.Any(m => FindLanguagePatch(m, gameLanguage) != null);
+        }
+
+        private static bool IsLanguagePatch(string relPath)
+        {
+            // GenLauncher language patches are named "<Language> language and <X> hotkeys".
+            return (relPath ?? "").IndexOf(" language", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public sealed class GenLauncherPick
+        {
+            public string Category; // "Addon" or "Patch"
+            public string Name;
+            public string RelativePath;
+        }
+
+        // TheSuperHackers @feature QA 2026-12-20 Respect GenLauncher: the addons and patches ticked in GenLauncher
+        // (.GenLauncherFolder\GenLauncherCfg.yaml, IsSelected + Installed, DependenceName = this mod) are applied on
+        // top of the mod exactly like GenLauncher does when it starts the game. They are client-side (art, text,
+        // hotkeys); the dedicated server keeps the plain mod and nothing here is compared between players.
+        public static List<GenLauncherPick> GetGenLauncherSelections(string gameDir, ModInfo mod)
+        {
+            var result = new List<GenLauncherPick>();
+            if (mod == null || string.IsNullOrEmpty(mod.RelativeOrFullPath) || string.IsNullOrWhiteSpace(gameDir)) return result;
+            string cfgPath = Path.Combine(gameDir, ".GenLauncherFolder", "GenLauncherCfg.yaml");
+            if (!File.Exists(cfgPath)) return result;
+
+            string[] lines;
+            try { lines = File.ReadAllLines(cfgPath); } catch { return result; }
+
+            string section = "";
+            bool groupSel = false;
+            Dictionary<string, string> cur = null;
+            var entries = new List<KeyValuePair<string, Dictionary<string, string>>>();
+            Func<string, string> clean = v => v.Trim().Trim('\'', '"');
+            foreach (var raw in lines)
+            {
+                string line = raw.TrimEnd();
+                if (line.Length == 0) continue;
+                if (!line.StartsWith(" ") && !line.StartsWith("-") && line.EndsWith(":"))
+                {
+                    section = line.TrimEnd(':'); cur = null; continue;
+                }
+                if (!line.StartsWith(" ") && !line.StartsWith("-")) { section = ""; cur = null; continue; }
+                if (section != "Addons" && section != "Patches") continue;
+                if (line.StartsWith("- IsSelected:"))
+                {
+                    groupSel = clean(line.Substring(13)).Equals("true", StringComparison.OrdinalIgnoreCase);
+                    cur = null; continue;
+                }
+                if (line.StartsWith("  - IsSelected:"))
+                {
+                    cur = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    cur["IsSelected"] = clean(line.Substring(15));
+                    cur["GroupSelected"] = groupSel ? "true" : "false";
+                    entries.Add(new KeyValuePair<string, Dictionary<string, string>>(section, cur));
+                    continue;
+                }
+                if (cur != null && line.StartsWith("    ") && !line.StartsWith("     "))
+                {
+                    int c = line.IndexOf(':');
+                    if (c > 0) cur[line.Substring(0, c).Trim()] = clean(line.Substring(c + 1));
+                    continue;
+                }
+                if (line.StartsWith("  ") && !line.StartsWith("   ")) cur = null; // back at group level
+            }
+
+            string groupDir = Path.Combine(gameDir, "GLM", mod.ModGroupName ?? "");
+            foreach (var kv in entries)
+            {
+                var e = kv.Value;
+                string v;
+                Func<string, bool> isTrue = k => e.TryGetValue(k, out v) && v.Equals("true", StringComparison.OrdinalIgnoreCase);
+                if (!isTrue("GroupSelected") || !isTrue("IsSelected") || !isTrue("Installed")) continue;
+                string dep = e.TryGetValue("DependenceName", out v) ? v : "";
+                if (!dep.Equals(mod.ModGroupName ?? "", StringComparison.OrdinalIgnoreCase)) continue;
+                string name = e.TryGetValue("Name", out v) ? v : "";
+                string ver = e.TryGetValue("Version", out v) ? v : "";
+                if (string.IsNullOrWhiteSpace(name)) continue;
+
+                string cat = kv.Key == "Patches" ? "Patch" : "Addon";
+                string baseDir = Path.Combine(groupDir, kv.Key, name);
+                string dir = Path.Combine(baseDir, ver);
+                if (!Directory.Exists(dir) && Directory.Exists(baseDir))
+                {
+                    // Fall back to whatever version of this addon is on disk, the mod's own version first.
+                    dir = Directory.GetDirectories(baseDir)
+                        .OrderByDescending(d => Path.GetFileName(d).Equals(mod.Version ?? "", StringComparison.OrdinalIgnoreCase))
+                        .ThenByDescending(d => d, StringComparer.OrdinalIgnoreCase)
+                        .FirstOrDefault() ?? "";
+                }
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+                result.Add(new GenLauncherPick { Category = cat, Name = name, RelativePath = MakeRelative(gameDir, dir) });
+            }
+            // GenLauncher lays addons first and patches over them.
+            return result.OrderBy(p => p.Category == "Patch" ? 1 : 0).ToList();
+        }
+
+        // What actually goes on top of the mod: GenLauncher's ticks, with the game language from Options applied
+        // ("" = keep GenLauncher's language patch, "english" = none, "russian" = Russian patch).
+        public static List<string> ResolveClientAddons(string gameDir, ModInfo mod, string gameLanguage, Action<string> log)
+        {
+            var picks = GetGenLauncherSelections(gameDir, mod);
+            var paths = picks.Select(p => p.RelativePath).ToList();
+            if (!string.IsNullOrWhiteSpace(gameLanguage))
+            {
+                paths.RemoveAll(IsLanguagePatch);
+                if (!gameLanguage.Equals("english", StringComparison.OrdinalIgnoreCase))
+                {
+                    string lp = FindLanguagePatch(mod, gameLanguage);
+                    if (lp != null) paths.Add(lp);
+                }
+            }
+            if (log != null && paths.Count > 0)
+                log("[Client] Addons/patches on top of " + mod.DisplayName + ": " + string.Join("; ", paths.Select(Path.GetFileName).ToArray()));
+            return paths;
+        }
+
         public static string StageMod(string gameDir, string modSpec, IEnumerable<string> addons, Action<string> log)
         {
             if (string.IsNullOrWhiteSpace(modSpec)) return "";
@@ -345,12 +479,21 @@ namespace ZeroHourCoopLauncher
             // Collect archives lowest -> highest priority so BIGFileSystem::loadMods (overwrite=TRUE, ascending)
             // applies !!Patch AFTER !Base and Addons/Patches AFTER Base Mod.
             var ordered = new List<string>();
+            // GenLauncher installs an addon/patch by copying its files over the mod's, so an archive with the same
+            // file name REPLACES the base one (e.g. the Russian patch ships an empty !..._English.gib to switch
+            // the English text off). Mirror that: drop the earlier archive with the same name.
+            Action<string> addArchive = f =>
+            {
+                string name = Path.GetFileName(f);
+                ordered.RemoveAll(o => Path.GetFileName(o).Equals(name, StringComparison.OrdinalIgnoreCase));
+                ordered.Add(f);
+            };
             Action<string> addTier = tierPath =>
             {
                 if (File.Exists(tierPath))
                 {
                     if (tierPath.EndsWith(".big", StringComparison.OrdinalIgnoreCase) || tierPath.EndsWith(".gib", StringComparison.OrdinalIgnoreCase))
-                        ordered.Add(tierPath);
+                        addArchive(tierPath);
                     return;
                 }
                 if (Directory.Exists(tierPath))
@@ -358,7 +501,7 @@ namespace ZeroHourCoopLauncher
                     var files = Directory.GetFiles(tierPath)
                         .Where(f => f.EndsWith(".big", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".gib", StringComparison.OrdinalIgnoreCase))
                         .OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase);
-                    ordered.AddRange(files);
+                    foreach (var f in files) addArchive(f);
                 }
             };
 
