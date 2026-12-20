@@ -1557,20 +1557,20 @@ namespace ZeroHourCoopLauncher
         private MapEntry FindLobbyMapEntry(VdsStatusResult st, ModInfo mod)
         {
             if (st == null || st.Lobby == null || string.IsNullOrWhiteSpace(st.Lobby.Map)) return null;
+            // The server's map list has no start spots: always read them from the local MapCache scan.
             List<MapEntry> pool;
-            if (_serverMaps.Count > 0) pool = _serverMaps;
-            else
+            string key = (_cfg.GameDir ?? "") + "|" + (mod != null ? mod.RelativeOrFullPath : "");
+            if (!_mapListCache.TryGetValue(key, out pool))
             {
-                string key = (_cfg.GameDir ?? "") + "|" + (mod != null ? mod.RelativeOrFullPath : "");
-                if (!_mapListCache.TryGetValue(key, out pool))
-                {
-                    pool = BigMapScanner.ScanMaps(_cfg.GameDir, mod);
-                    _mapListCache[key] = pool;
-                }
+                pool = BigMapScanner.ScanMaps(_cfg.GameDir, mod);
+                _mapListCache[key] = pool;
             }
             string want = st.Lobby.Map;
-            return pool.FirstOrDefault(m => string.Equals(m.CanonicalPath, want, StringComparison.OrdinalIgnoreCase))
-                ?? pool.FirstOrDefault(m => string.Equals(m.Name, want, StringComparison.OrdinalIgnoreCase));
+            Func<List<MapEntry>, MapEntry> find = list =>
+                list.FirstOrDefault(m => string.Equals(m.CanonicalPath, want, StringComparison.OrdinalIgnoreCase))
+                ?? list.FirstOrDefault(m => string.Equals(m.Name, want, StringComparison.OrdinalIgnoreCase))
+                ?? list.FirstOrDefault(m => string.Equals(Path.GetFileNameWithoutExtension(m.CanonicalPath ?? ""), Path.GetFileNameWithoutExtension(want), StringComparison.OrdinalIgnoreCase));
+            return find(pool) ?? find(_serverMaps);
         }
 
         private void RenderMapPreview(VdsStatusResult st, LobbySlotInfo mySlot, bool canAdminEdit, bool isIdle)
@@ -2395,7 +2395,7 @@ namespace ZeroHourCoopLauncher
                 Lobby = new LobbyStateInfo
                 {
                     Revision = 4,
-                    Map = "Alpine Assault",
+                    Map = "Twilight Flame",
                     Mod = "Contra 10.0.2 Beta 2 Patch 1",
                     Seed = 42,
                     AllowSpectators = true,
@@ -2419,7 +2419,7 @@ namespace ZeroHourCoopLauncher
                 _onlineProbe = new VdsStatusResult
                 {
                     Online = true, PingMs = 24, Protocol = 16, ServerName = "Server 1", State = "idle",
-                    Lobby = new LobbyStateInfo { Map = "Alpine Assault", Mod = "Contra 10.0.2 Beta 2 Patch 1", Slots = fake.Lobby.Slots }
+                    Lobby = new LobbyStateInfo { Map = "Twilight Flame", Mod = "Contra 10.0.2 Beta 2 Patch 1", Slots = fake.Lobby.Slots }
                 };
                 _lanServers = new List<DiscoveredServerInfo>
                 {
