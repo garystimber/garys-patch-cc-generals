@@ -542,10 +542,19 @@ void NetServerManager::handleHandshakeRequest(HSteamNetConnection hConn, const u
 	int chosenIdx = -1;
 	// TheSuperHackers @feature CTO2 2026-12-13 S6-02 read-only player-view spectators.
 	// 100..107 are outside the playable range; older servers reject these requests.
-	const bool observing=req.requestedSlot>=100 && req.requestedSlot<=107;
+	const bool observing=req.requestedSlot>=100 && req.requestedSlot<=108;
 	if (observing)
 	{
-		const int target=req.requestedSlot-100;
+		// TheSuperHackers @feature QA 2026-12-21 108 = original observer: the whole map, no fog. It rides on the first
+		// playing slot for bookkeeping only; the client watches as its ReplayObserver player.
+		const bool observeAll=req.requestedSlot==108;
+		int target=req.requestedSlot-100;
+		if (observeAll) {
+			target=-1;
+			for (int i=0;i<m_playableCount;++i)
+				if (m_slots[i].playerIndex>=0) { target=i; break; }
+			if (target<0) target=m_playableCount;
+		}
 		if (!isReconnect || target>=m_playableCount || m_slots[target].playerIndex<0) {
 			sendHandshakeRejectAndClose(hConn,RejectReason::NoAvailableSlot,"spectate requires a running match and valid slot");
 			return;
@@ -562,6 +571,7 @@ void NetServerManager::handleHandshakeRequest(HSteamNetConnection hConn, const u
 		}
 		auto& observer=m_slots[chosenIdx];
 		observer.spectator=true;
+		observer.observeAll=observeAll;
 		observer.slotIndex=target;
 		observer.playerIndex=m_slots[target].playerIndex;
 	}
@@ -668,6 +678,8 @@ void NetServerManager::handleHandshakeRequest(HSteamNetConnection hConn, const u
 		slot.snap.reset();
 		if (!observing) m_lastCmdSeqByPlayer.erase(slot.playerIndex);
 		sendFrame(hConn, LANE_CONTROL, m_matchStartFrame, true);
+		if (!m_playerNamesFrame.empty())
+			sendFrame(hConn, LANE_CONTROL, m_playerNamesFrame, true);
 		sendStringTableTo(slot);
 		// A client joining a paused match must show the pause banner straight away.
 		if (m_pausePhase != PausePhase::Running)
@@ -932,6 +944,67 @@ std::string NetServerManager::slotDisplayName(const SlotStateInfo& slot) const
 	return std::string("AI");
 }
 
+// TheSuperHackers @feature QA 2026-12-20 Every non-neutral player's ScoreKeeper totals plus human nicknames.
+void NetServerManager::buildMatchScores(MatchScores& scores) const
+{
+	scores.players.clear();
+	if (!ThePlayerList)
+		return;
+	for (Int i = 0; i < ThePlayerList->getPlayerCount() && scores.players.size() < MAX_MATCH_SCORE_PLAYERS; ++i)
+	{
+		Player* p = ThePlayerList->getNthPlayer(i);
+		if (!p || p == ThePlayerList->getNeutralPlayer() || p->isPlayerObserver())
+			continue;
+		ScoreKeeper::NetTotals t;
+		p->getScoreKeeper()->getNetTotals(t);
+		static_assert(sizeof(ScoreKeeper::NetTotals) == MATCH_SCORE_FIELDS * sizeof(Int), "NetTotals must be MATCH_SCORE_FIELDS Ints");
+		MatchScoreEntry e;
+		e.playerIndex = static_cast<uint8_t>(i);
+		for (const SlotStateInfo& s : m_slots)
+			if (s.isHuman && !s.spectator && s.playerIndex == i)
+				e.name = s.playerName.substr(0, MAX_MATCH_SCORE_NAME_BYTES);
+		const Int* v = reinterpret_cast<const Int*>(&t);
+		for (size_t f = 0; f < MATCH_SCORE_FIELDS; ++f)
+			e.values[f] = static_cast<int32_t>(v[f]);
+		scores.players.push_back(e);
+	}
+}
+
+// TheSuperHackers @feature QA 2026-12-21 Whole-map observers get every player's money, rank, XP and score totals
+// once a second, for the observer player list and player info window like the original.
+void NetServerManager::sendObserverStats(uint32_t serverFrame)
+{
+	if (serverFrame % LOGICFRAMES_PER_SECOND != 0 || !ThePlayerList)
+		return;
+	bool any = false;
+	for (const SlotStateInfo& s : m_slots)
+		if (s.observeAll && s.connected && s.conn != k_HSteamNetConnection_Invalid) { any = true; break; }
+	if (!any)
+		return;
+	MatchScores scores;
+	buildMatchScores(scores);
+	MatchScores econ = scores;
+	for (MatchScoreEntry& e : econ.players)
+	{
+		Player* p = ThePlayerList->getNthPlayer(e.playerIndex);
+		for (size_t f = 0; f < MATCH_SCORE_FIELDS; ++f) e.values[f] = 0;
+		e.name.clear();
+		if (!p) continue;
+		e.values[0] = p->getMoney() ? static_cast<int32_t>(p->getMoney()->countMoney()) : 0;
+		e.values[1] = p->getRankLevel();
+		e.values[2] = p->getSkillPoints();
+	}
+	std::vector<uint8_t> scoreFrame, econFrame;
+	if (!encodeMatchScores(scores, scoreFrame, WireMsgType::ObserverScores) || !encodeMatchScores(econ, econFrame, WireMsgType::ObserverEcon))
+		return;
+	for (const SlotStateInfo& s : m_slots)
+		if (s.observeAll && s.connected && s.conn != k_HSteamNetConnection_Invalid)
+		{
+			sendFrame(s.conn, LANE_CONTROL, scoreFrame, true);
+			sendFrame(s.conn, LANE_CONTROL, econFrame, true);
+		}
+}
+
 void NetServerManager::sendMatchResultTo(SlotStateInfo& slot)
 {
 	if (slot.outcome == MatchOutcome::None || !slot.connected || slot.conn == k_HSteamNetConnection_Invalid)
@@ -945,24 +1018,7 @@ void NetServerManager::sendMatchResultTo(SlotStateInfo& slot)
 	if (m_matchEnded && ThePlayerList)
 	{
 		MatchScores scores;
-		for (Int i = 0; i < ThePlayerList->getPlayerCount() && scores.players.size() < MAX_MATCH_SCORE_PLAYERS; ++i)
-		{
-			Player* p = ThePlayerList->getNthPlayer(i);
-			if (!p || p == ThePlayerList->getNeutralPlayer())
-				continue;
-			ScoreKeeper::NetTotals t;
-			p->getScoreKeeper()->getNetTotals(t);
-			static_assert(sizeof(ScoreKeeper::NetTotals) == MATCH_SCORE_FIELDS * sizeof(Int), "NetTotals must be MATCH_SCORE_FIELDS Ints");
-			MatchScoreEntry e;
-			e.playerIndex = static_cast<uint8_t>(i);
-			for (const SlotStateInfo& s : m_slots)
-				if (s.isHuman && !s.spectator && s.playerIndex == i)
-					e.name = s.playerName.substr(0, MAX_MATCH_SCORE_NAME_BYTES);
-			const Int* v = reinterpret_cast<const Int*>(&t);
-			for (size_t f = 0; f < MATCH_SCORE_FIELDS; ++f)
-				e.values[f] = static_cast<int32_t>(v[f]);
-			scores.players.push_back(e);
-		}
+		buildMatchScores(scores);
 		if (encodeMatchScores(scores, frame))
 			sendFrame(slot.conn, LANE_CONTROL, frame, true);
 		frame.clear();
@@ -1365,6 +1421,20 @@ void NetServerManager::onMatchStart(uint32_t seed, const std::string& mapName, u
 	if (!encodeMatchStart(ms, frame))
 		return;
 	m_matchStartFrame = frame;
+	{
+		// TheSuperHackers @feature QA 2026-12-21 Human nicknames for the player list, observer bar and score screen.
+		MatchScores names;
+		for (const SlotStateInfo& s : m_slots)
+			if (s.isHuman && !s.spectator && s.playerIndex >= 0 && !s.playerName.empty() && names.players.size() < MAX_MATCH_SCORE_PLAYERS)
+			{
+				MatchScoreEntry e;
+				e.playerIndex = static_cast<uint8_t>(s.playerIndex);
+				e.name = s.playerName.substr(0, MAX_MATCH_SCORE_NAME_BYTES);
+				names.players.push_back(e);
+			}
+		m_playerNamesFrame.clear();
+		encodeMatchScores(names, m_playerNamesFrame, WireMsgType::PlayerNames);
+	}
 
 	int sentCount = 0;
 	for (const SlotStateInfo& slot : m_slots)
@@ -1373,6 +1443,8 @@ void NetServerManager::onMatchStart(uint32_t seed, const std::string& mapName, u
 		{
 			if (sendFrame(slot.conn, LANE_CONTROL, frame, true))
 				++sentCount;
+			if (!m_playerNamesFrame.empty())
+				sendFrame(slot.conn, LANE_CONTROL, m_playerNamesFrame, true);
 		}
 	}
 
@@ -1708,7 +1780,8 @@ void NetServerManager::buildClientView(
 		if (!ownedByViewer && (obj->isKindOf(KINDOF_INERT) || obj->isKindOf(KINDOF_ALWAYS_VISIBLE)))
 			continue;
 
-		bool inScope = ownedByViewer;
+		// TheSuperHackers @feature QA 2026-12-21 The whole-map observer sees every object, like the original observer.
+		bool inScope = ownedByViewer || slot.observeAll;
 		bool anyFogged = false;
 
 		if (!inScope)
@@ -2345,6 +2418,8 @@ bool NetServerManager::anyClientWithoutBaseline() const
 
 void NetServerManager::sendSnapshots(uint32_t serverFrame, bool onlyWithoutBaseline)
 {
+	if (!onlyWithoutBaseline)
+		sendObserverStats(serverFrame);
 	if (!m_matchStarted || connectedHumanCount() <= 0 || !TheGameLogic)
 		return;
 

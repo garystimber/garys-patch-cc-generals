@@ -2250,7 +2250,7 @@ namespace ZeroHourCoopLauncher
 
             var sb = new StringBuilder();
             sb.AppendFormat("-connect {0}:{1} -name \"{2}\" {3} {4}", host, gamePort,
-                GetCleanPlayerName().Replace("\"", ""), spectate ? "-spectate" : "-slot", slotIndex);
+                GetCleanPlayerName().Replace("\"", ""), spectate ? "-spectate" : "-slot", spectate ? "all" : slotIndex.ToString()); // observer: whole map, like the original
             if (_cfg.Windowed) sb.Append(" -win");
             sb.AppendFormat(" -xres {0} -yres {1}", _cfg.Width, _cfg.Height);
             if (!string.IsNullOrEmpty(stagedMod)) sb.AppendFormat(" -mod \"{0}\"", stagedMod);

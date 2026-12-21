@@ -117,9 +117,11 @@
 #include "Common/AudioEventInfo.h"
 #include "Common/Player.h"
 #include "Common/ScoreKeeper.h"
+#include "Common/Money.h"
 #include "Common/PlayerList.h"
 #include "GameClient/Eva.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/ControlBar.h"
 #include "GameLogic/Object.h"
 #include "GameNetwork/Net/NetClient.h"
 #include "GameNetwork/Net/ProductionInput.h"
@@ -1322,6 +1324,70 @@ static constexpr uint64_t NET_RESULT_QUIT_MS   = 12000u; // then the client exit
 // TheSuperHackers @feature QA 2026-12-20 Original score screen after a net match. The server sends every player's
 // ScoreKeeper totals (and human nicknames) before the final result; the client copies them into its players and leaves
 // the match the way the original does, through GameLogic::clearGameData(TRUE), which pushes Menus/ScoreScreen.wnd.
+// TheSuperHackers @feature QA 2026-12-21 UTF-8 nickname from the server -> the player's display name.
+static void netClientSetPlayerName(Int playerIndex, const std::string& name)
+{
+	Player* p = ThePlayerList ? ThePlayerList->getNthPlayer(playerIndex) : nullptr;
+	if (!p || name.empty())
+		return;
+	wchar_t wide[Net::MAX_MATCH_SCORE_NAME_BYTES + 1] = {};
+	const int n = MultiByteToWideChar(CP_UTF8, 0, name.c_str(), static_cast<int>(name.size()), wide, Net::MAX_MATCH_SCORE_NAME_BYTES);
+	if (n <= 0)
+		return;
+	wide[n] = 0;
+	p->setPlayerDisplayNameFromNet(UnicodeString(wide));
+}
+
+// Nicknames arrive with MatchStart; apply them once the players exist (and again if the server resends them).
+// TheSuperHackers @feature QA 2026-12-21 Whole-map observer: every player's money, rank, XP and score totals from the
+// server, for the observer player list and the player info window.
+static void netClientApplyObserverStats()
+{
+	static uint32_t s_appliedSeq = 0;
+	if (!TheNetClient->isObserverAll() || TheNetClient->observerStatsSeq() == s_appliedSeq || !ThePlayerList)
+		return;
+	s_appliedSeq = TheNetClient->observerStatsSeq();
+	for (const Net::MatchScoreEntry& e : TheNetClient->observerEcon().players)
+	{
+		Player* p = ThePlayerList->getNthPlayer(e.playerIndex);
+		if (!p || p->isPlayerObserver())
+			continue;
+		if (Money* money = p->getMoney())
+		{
+			const UnsignedInt cur = money->countMoney();
+			const UnsignedInt target = static_cast<UnsignedInt>(e.values[0] > 0 ? e.values[0] : 0);
+			if (target > cur) money->deposit(target - cur, FALSE);
+			else if (cur > target) money->withdraw(cur - target, FALSE);
+		}
+		p->setNetObserverStats(e.values[1], e.values[2]);
+	}
+	for (const Net::MatchScoreEntry& e : TheNetClient->observerScores().players)
+	{
+		Player* p = ThePlayerList->getNthPlayer(e.playerIndex);
+		if (!p || p->isPlayerObserver())
+			continue;
+		ScoreKeeper::NetTotals t;
+		Int* v = reinterpret_cast<Int*>(&t);
+		for (size_t f = 0; f < Net::MATCH_SCORE_FIELDS; ++f)
+			v[f] = static_cast<Int>(e.values[f]);
+		p->getScoreKeeper()->setNetTotals(t);
+	}
+}
+
+static void netClientApplyPlayerNames()
+{
+	static uint32_t s_appliedSeq = 0;
+	if (TheNetClient->playerNamesSeq() == s_appliedSeq)
+		return;
+	s_appliedSeq = TheNetClient->playerNamesSeq();
+	for (const Net::MatchScoreEntry& e : TheNetClient->playerNames().players)
+		netClientSetPlayerName(e.playerIndex, e.name);
+	// The observer bar lists players when the game starts, before the names arrive: refill it.
+	Player* local = ThePlayerList ? ThePlayerList->getLocalPlayer() : nullptr;
+	if (TheControlBar && local && local->isPlayerObserver())
+		TheControlBar->populateObserverList();
+}
+
 static Bool s_netScoreScreenPending = FALSE;
 static Bool s_netScoreScreenShown = FALSE;
 
@@ -1341,16 +1407,7 @@ static void netClientShowScoreScreen()
 		for (size_t f = 0; f < Net::MATCH_SCORE_FIELDS; ++f)
 			v[f] = static_cast<Int>(e.values[f]);
 		p->getScoreKeeper()->setNetTotals(t);
-		if (!e.name.empty())
-		{
-			wchar_t wide[Net::MAX_MATCH_SCORE_NAME_BYTES + 1] = {};
-			const int n = MultiByteToWideChar(CP_UTF8, 0, e.name.c_str(), static_cast<int>(e.name.size()), wide, Net::MAX_MATCH_SCORE_NAME_BYTES);
-			if (n > 0)
-			{
-				wide[n] = 0;
-				p->setPlayerDisplayNameFromNet(UnicodeString(wide));
-			}
-		}
+		netClientSetPlayerName(e.playerIndex, e.name);
 	}
 	printf("[NetMatch] score screen with %u players\n", static_cast<unsigned>(ms.players.size()));
 	fflush(stdout);
@@ -1708,6 +1765,8 @@ void GameEngine::update()
 					Net::traceState().frame=TheNetClient->appliedFrame();
 					Net::traceStep("snapshot");
 					Net::ClientSnapshotApplier::instance().applyIfNeeded(*TheNetClient);
+					netClientApplyPlayerNames();
+					netClientApplyObserverStats();
 					Net::traceStep("input");
 					netClientUpdatePause();
 					netClientUpdateMatchResult();

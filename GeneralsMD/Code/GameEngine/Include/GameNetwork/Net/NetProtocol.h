@@ -72,6 +72,9 @@ enum class WireMsgType : uint8_t
 	PauseState       = 7,  // S->C (Lane 0)
 	MatchResult      = 8,  // S->C (Lane 0) end of match / elimination
 	MatchScores      = 9,  // S->C (Lane 0) per-player score screen totals at match end (older clients ignore it)
+	PlayerNames      = 10, // S->C (Lane 0) human nicknames at match start, MatchScores layout with zero values (older clients ignore it)
+	ObserverScores   = 11, // S->C (Lane 0) whole-map observers: score totals once a second, MatchScores layout
+	ObserverEcon     = 12, // S->C (Lane 0) whole-map observers: values[0..2] = money, rank, skill points
 	UserCmd          = 10, // C->S (Lane 1)
 	CommandReject    = 11, // S->C (Lane 1)
 	// TheSuperHackers @feature S3-02 Snapshot stream and client acks on Lane 3 (unreliable).
@@ -345,7 +348,7 @@ struct MatchScores
 {
 	std::vector<MatchScoreEntry> players;
 };
-bool encodeMatchScores(const MatchScores& msg, std::vector<uint8_t>& outFrame);
+bool encodeMatchScores(const MatchScores& msg, std::vector<uint8_t>& outFrame, WireMsgType type = WireMsgType::MatchScores);
 bool parseMatchScores(const uint8_t* payload, size_t len, MatchScores& outMsg, ParseError& outErr);
 
 // Framing encode/parse (u8 type, u16 length, payload).

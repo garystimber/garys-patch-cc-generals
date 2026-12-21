@@ -167,7 +167,7 @@ bool NetClient::sendFrame(Lane lane, const std::vector<uint8_t>& frame, bool rel
 bool NetClient::sendUserCmd(UserCmd& cmd, bool allowRaw)
 {
 	// TheSuperHackers @feature CTO2 2026-12-13 S6-02 read-only player-view spectators.
-	if (m_requestedSlot>=100 && m_requestedSlot<=107) {
+	if (m_requestedSlot>=100 && m_requestedSlot<=108) {
 		std::printf("[NetClient] Spectator: order suppressed\n");
 		return false;
 	}
@@ -316,8 +316,9 @@ bool NetClient::connect(
 
 	m_playerName = (playerName && playerName[0]) ? playerName : "Client";
 	m_requestedSlot = requestedSlot;
-	if (requestedSlot>=100 && requestedSlot<=107) {
-		std::printf("[NetClient] Spectating slot %d (read-only)\n",requestedSlot-100);
+	if (requestedSlot>=100 && requestedSlot<=108) {
+		if (requestedSlot==108) std::printf("[NetClient] Observing the whole map (read-only)\n");
+		else std::printf("[NetClient] Spectating slot %d (read-only)\n",requestedSlot-100);
 		eventDumpFrom=-1;
 		eventDumpTo=-1;
 		dumpTableFrame=-1;
@@ -527,6 +528,26 @@ void NetClient::poll()
 						m_matchScores = std::move(ms);
 						++m_matchScoresSeq;
 						std::printf("[NetClient] MatchScores: players=%u\n", static_cast<unsigned>(m_matchScores.players.size()));
+						std::fflush(stdout);
+					}
+				}
+				else if (fv.type == WireMsgType::ObserverScores || fv.type == WireMsgType::ObserverEcon)
+				{
+					MatchScores os;
+					if (parseMatchScores(fv.payload, fv.length, os, err))
+					{
+						if (fv.type == WireMsgType::ObserverScores) m_observerScores = std::move(os);
+						else { m_observerEcon = std::move(os); ++m_observerStatsSeq; }
+					}
+				}
+				else if (fv.type == WireMsgType::PlayerNames)
+				{
+					MatchScores pn;
+					if (parseMatchScores(fv.payload, fv.length, pn, err))
+					{
+						m_playerNames = std::move(pn);
+						++m_playerNamesSeq;
+						std::printf("[NetClient] PlayerNames: players=%u\n", static_cast<unsigned>(m_playerNames.players.size()));
 						std::fflush(stdout);
 					}
 				}

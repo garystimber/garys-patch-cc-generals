@@ -106,7 +106,9 @@ public:
 	bool requestPause(bool pause);
 	bool requestPauseToggle();
 	bool isServerPaused() const { return m_pause.phase != PausePhase::Running; }
-	bool isSpectator() const { return m_requestedSlot >= 100 && m_requestedSlot <= 107; }
+	bool isSpectator() const { return m_requestedSlot >= 100 && m_requestedSlot <= 108; }
+	// TheSuperHackers @feature QA 2026-12-21 -spectate all (request 108): original observer, whole map without fog.
+	bool isObserverAll() const { return m_requestedSlot == 108; }
 	const PauseState& pauseState() const { return m_pause; }
 	uint64_t pauseStateReceivedMs() const { return m_pauseRecvMs; }
 	uint32_t pauseStateSeq() const { return m_pauseSeq; }
@@ -119,6 +121,11 @@ public:
 	uint32_t matchResultSeq() const { return m_matchResultSeq; }
 	const MatchScores& matchScores() const { return m_matchScores; }
 	uint32_t matchScoresSeq() const { return m_matchScoresSeq; }
+	const MatchScores& playerNames() const { return m_playerNames; }
+	uint32_t playerNamesSeq() const { return m_playerNamesSeq; }
+	const MatchScores& observerScores() const { return m_observerScores; }
+	const MatchScores& observerEcon() const { return m_observerEcon; }
+	uint32_t observerStatsSeq() const { return m_observerStatsSeq; }
 	bool isMatchOver() const
 	{
 		return m_matchResult.outcome == MatchOutcome::Victory || m_matchResult.outcome == MatchOutcome::Defeat ||
@@ -184,6 +191,11 @@ private:
 	uint32_t                      m_matchResultSeq = 0;
 	MatchScores                   m_matchScores;
 	uint32_t                      m_matchScoresSeq = 0;
+	MatchScores                   m_playerNames;
+	uint32_t                      m_playerNamesSeq = 0;
+	MatchScores                   m_observerScores;
+	MatchScores                   m_observerEcon;
+	uint32_t                      m_observerStatsSeq = 0;
 
 	// Event stream state & telemetry
 	PlaybackQueue m_playback;

@@ -1198,7 +1198,7 @@ bool parseMatchResult(const uint8_t* payload, size_t len, MatchResult& outMsg, P
 }
 
 // TheSuperHackers @feature QA 2026-12-20 Score screen totals. Payload: u8 count, then per player u8 index, 12 x i32, u8-length name.
-bool encodeMatchScores(const MatchScores& msg, std::vector<uint8_t>& outFrame)
+bool encodeMatchScores(const MatchScores& msg, std::vector<uint8_t>& outFrame, WireMsgType type)
 {
 	if (msg.players.size() > MAX_MATCH_SCORE_PLAYERS)
 		return false;
@@ -1217,7 +1217,7 @@ bool encodeMatchScores(const MatchScores& msg, std::vector<uint8_t>& outFrame)
 		w.writeU8(static_cast<uint8_t>(e.name.size()));
 		w.writeBytes(e.name.data(), e.name.size());
 	}
-	return encodeFrame(WireMsgType::MatchScores, payload, outFrame);
+	return encodeFrame(type, payload, outFrame);
 }
 
 bool parseMatchScores(const uint8_t* payload, size_t len, MatchScores& outMsg, ParseError& outErr)

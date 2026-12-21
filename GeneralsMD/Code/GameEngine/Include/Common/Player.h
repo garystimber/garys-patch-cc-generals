@@ -223,6 +223,7 @@ public:
 
 	UnicodeString getPlayerDisplayName() { return m_playerDisplayName; }
 	void setPlayerDisplayNameFromNet( const UnicodeString& name ) { m_playerDisplayName = name; } ///< netcode client score screen
+	void setNetObserverStats( Int rankLevel, Int skillPoints ) { m_rankLevel = rankLevel; m_skillPoints = skillPoints; } ///< netcode whole-map observer mirror
 	NameKeyType getPlayerNameKey() const { return m_playerNameKey; }
 
 	AsciiString getSide() const { return m_side; }

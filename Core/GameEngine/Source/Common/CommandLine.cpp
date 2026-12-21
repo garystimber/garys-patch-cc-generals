@@ -681,7 +681,9 @@ Int parseSpectate(char *args[], int num)
 {
 	// Invalid input must never fall back to an automatically assigned human seat.
 	const char* s=num>1 ? args[1] : nullptr;
-	TheWritableGlobalData->m_netClientSlot=(s && s[0]>='0' && s[0]<='7' && !s[1]) ? 100+s[0]-'0' : 127;
+	// TheSuperHackers @feature QA 2026-12-21 "-spectate all" = original observer (whole map, no fog, observer bar).
+	if (s && strcmp(s, "all") == 0) TheWritableGlobalData->m_netClientSlot=108;
+	else TheWritableGlobalData->m_netClientSlot=(s && s[0]>='0' && s[0]<='7' && !s[1]) ? 100+s[0]-'0' : 127;
 	return num>1 ? 2 : 1;
 }
 

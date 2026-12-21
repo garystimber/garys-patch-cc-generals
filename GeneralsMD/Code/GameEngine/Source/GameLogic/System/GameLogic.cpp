@@ -1701,6 +1701,14 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	if (isNetClientMode() && TheNetClient && ThePlayerList)
 	{
 		Player *netLocal = ThePlayerList->getPlayerFromSlotIndex(static_cast<Int>(TheNetClient->assignedSlot()));
+		// TheSuperHackers @feature QA 2026-12-21 Whole-map observer watches as ReplayObserver, like an original observer or
+		// replay viewer: its map is revealed below and the control bar switches to the observer scheme.
+		if (TheNetClient->isObserverAll())
+		{
+			Player *observer = ThePlayerList->findPlayerWithNameKey(TheNameKeyGenerator->nameToKey("ReplayObserver"));
+			if (observer)
+				netLocal = observer;
+		}
 		if (netLocal)
 		{
 			ThePlayerList->setLocalPlayer(netLocal);

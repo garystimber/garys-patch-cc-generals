@@ -418,6 +418,15 @@ See `docs/CTO2_WORK_ORDERS.md` (WO-1 desktop launch, WO-2 in-window parity, WO-3
   Alive until the match ends); post-game statistics screen; color picker; server-side spectator enforcement; VDS
   manager.js `allowSpectators`/`random` untested (no node here) and not redeployed; auto-update.
 
+## Observer (original-style, 2026-12-21)
+Launcher "Spectate" runs `-spectate all` (handshake request 108). The server sends the whole map (every object in scope)
+and, once a second, every player's money/rank/XP (`ObserverEcon`, wire 12) and ScoreKeeper totals (`ObserverScores`, 11).
+The client watches as the built-in ReplayObserver player, like an original observer: map revealed, observer control bar
+(player list, click a player = info window with general portrait, units, buildings, kills, losses, money), no money/build
+buttons, no orders sent. Human nicknames come at match start (`PlayerNames`, wire 10) for every client. The observer gets
+the score screen at match end. Verified in workshop: 767/771 server objects visible, live money /, observer bar,
+info window, score screen, sentCmds=0, hashMismatches=0. `-spectate N` (one player's view) still works.
+
 ## S6-02 player-view spectators
 For an already running match on the new build use `-connect 127.0.0.1:PORT -name Viewer -spectate 0` instead of `-slot 0`, substituting the actual port. Choose one zero-based human or AI slot (0..7); no omniscient mode. Up to four independent read-only connections share the chosen player's perspective and economy, not their command identity. Request codes 100..107, no new wire fields. An invalid target was rejected. Three observers overlapped, including the engine client; the owner reconnected while watched. 63 total hash checks, zero mismatches. Protocol tests, 6 launcher tests and 8-owner regression passed. Build prior to spectators saved as generalszh_prespec10.exe. No desktop test yet.
 

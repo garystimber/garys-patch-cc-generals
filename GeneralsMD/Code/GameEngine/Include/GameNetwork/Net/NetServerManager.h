@@ -235,6 +235,7 @@ private:
 		int                 playerIndex = 0;
 		bool                isHuman = false;
 		bool                spectator = false;
+		bool                observeAll = false; // TheSuperHackers @feature QA 2026-12-21 original-style observer: whole map, no player view
 		uint8_t             slotState = 0;
 		int16_t             playerTemplate = -1;
 		int8_t              teamNumber = -1;
@@ -279,6 +280,7 @@ private:
 	void sendStringTableTo(SlotStateInfo& slot);
 	// Encoded MatchStart frame, cached so a reconnecting client gets the identical match setup.
 	std::vector<uint8_t> m_matchStartFrame;
+	std::vector<uint8_t> m_playerNamesFrame; // TheSuperHackers @feature QA 2026-12-21 nicknames, resent with MatchStart
 	void filterAndSendEvents(
 		SlotStateInfo& slot,
 		const std::vector<NetObjectState>& clientObjects,
@@ -286,6 +288,8 @@ private:
 	void appendEventDumpServerAll(const std::vector<CapturedNetEvent>& capturedEvents);
 	void appendEventDumpClientSent(const SlotStateInfo& slot, const std::vector<NetEvent>& sentEvents);
 	void extractPlayerState(int playerIndex, NetPlayerState& outState) const;
+	void buildMatchScores(MatchScores& scores) const;
+	void sendObserverStats(uint32_t serverFrame);
 
 	bool configureLanes(HSteamNetConnection hConn);
 	bool sendFrame(HSteamNetConnection hConn, Lane lane, const std::vector<uint8_t>& frame, bool reliable);
