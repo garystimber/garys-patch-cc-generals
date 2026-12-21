@@ -1613,7 +1613,7 @@ namespace ZeroHourCoopLauncher
 
             bool hasSpots = map != null && extW > 0 && extH > 0 && map.StartSpots.Any(p => p != null);
             _txtMapPreviewHint.Text = !hasSpots ? L.T("Start positions: random")
-                : canAdminEdit ? L.T("Click: your start. Right-click: AI start.") : L.T("Click a spot to start there");
+                : canAdminEdit ? L.T("Click: place you or the next AI. Right-click: free the spot.") : L.T("Click a spot to start there");
             if (!hasSpots) return;
 
             bool canPick = isIdle && mySlot != null;
@@ -1650,13 +1650,15 @@ namespace ZeroHourCoopLauncher
                 int spotNo = n;
                 spot.MouseLeftButtonUp += async (s, e) =>
                 {
+                    if (canAdminEdit) { await HostStartSpotClickAsync(st, mySlot, spotNo, occupant, false); return; }
                     if (!canPick) return;
                     if (occupant == null) await PickStartPosAsync(spotNo);
                     else if (mine) await PickStartPosAsync(0);
                 };
                 spot.MouseRightButtonUp += async (s, e) =>
                 {
-                    if (canAdminEdit && isIdle) await AdminCycleAiStartAsync(st, spotNo, occupant);
+                    if (canAdminEdit) { await HostStartSpotClickAsync(st, mySlot, spotNo, occupant, true); return; }
+                    if (canPick && mine) await PickStartPosAsync(0);
                 };
                 _mapPreviewCanvas.Children.Add(spot);
             }
@@ -1672,24 +1674,46 @@ namespace ZeroHourCoopLauncher
             catch (Exception ex) { ShowActionError(ex.Message); }
         }
 
-        // Host: right-click a spot to hand it to the next AI army (an AI already there moves on, the last one frees it).
-        private async Task AdminCycleAiStartAsync(VdsStatusResult st, int pos, LobbySlotInfo occupant)
+        // TheSuperHackers @feature QA 2026-12-21 Host start-spot clicks as in the original LAN/skirmish lobby
+        // (LanGameOptionsMenu GBM_SELECTED / GBM_SELECTED_RIGHT): left click on a free spot places the first
+        // unplaced of {host, AI armies} in slot order (or moves the host there when all are placed); left click on
+        // the host's or an AI's spot frees it and places the next unplaced one after it; right click frees it.
+        // Spots taken by other humans are theirs.
+        internal static List<LobbySlotInfo> ApplyHostStartSpotClick(List<LobbySlotInfo> src, int myIndex, int pos, bool right)
         {
-            if (occupant != null && occupant.IsHuman) return;
-            var slots = st.Lobby.Slots.Select(s => new LobbySlotInfo
+            var slots = src.Select(s => new LobbySlotInfo
             {
                 Index = s.Index, Role = s.Role, Faction = s.Faction, Team = s.Team, ClientId = s.ClientId,
                 PlayerName = s.PlayerName, Ready = s.Ready, StartPos = s.StartPos
             }).ToList();
-            var ais = slots.Where(s => s.Role != null && s.Role.StartsWith("ai_", StringComparison.OrdinalIgnoreCase)).ToList();
-            if (ais.Count == 0) return;
-            int from = occupant == null ? -1 : ais.FindIndex(a => a.Index == occupant.Index);
-            if (from >= 0) ais[from].StartPos = 0;
-            if (from + 1 < ais.Count)
+            Func<LobbySlotInfo, bool> isAi = s => s.Role != null && s.Role.StartsWith("ai_", StringComparison.OrdinalIgnoreCase);
+            Func<LobbySlotInfo, bool> selectable = s => s.Index == myIndex || isAi(s);
+            Func<int, LobbySlotInfo> nextUnplaced = from => slots.Where(s => s.Index >= from && selectable(s) && s.StartPos == 0)
+                .OrderBy(s => s.Index).FirstOrDefault();
+            var occupant = slots.FirstOrDefault(s => s.StartPos == pos);
+            if (occupant != null)
             {
-                var next = ais[from + 1];
-                next.StartPos = pos;
+                if (!selectable(occupant)) return null;
+                var next = right ? null : nextUnplaced(occupant.Index + 1);
+                occupant.StartPos = 0;
+                if (next != null) next.StartPos = pos;
             }
+            else
+            {
+                if (right) return null;
+                var who = nextUnplaced(0)
+                    ?? slots.FirstOrDefault(s => s.Index == myIndex)
+                    ?? slots.Where(isAi).OrderBy(s => s.Index).FirstOrDefault();
+                if (who == null) return null;
+                who.StartPos = pos;
+            }
+            return slots;
+        }
+
+        private async Task HostStartSpotClickAsync(VdsStatusResult st, LobbySlotInfo mySlot, int pos, LobbySlotInfo occupant, bool right)
+        {
+            var slots = ApplyHostStartSpotClick(st.Lobby.Slots, mySlot != null ? mySlot.Index : -1, pos, right);
+            if (slots == null) return;
             try
             {
                 var res = await VdsClient.UpdateLobbyConfigAsync(_activeServerAddr, CurrentAdminToken(), null, null, null, slots);
@@ -2464,6 +2488,30 @@ namespace ZeroHourCoopLauncher
                 if (friendPick.Lobby.Slots[1].StartPos != 1 || friendPick.Lobby.Slots[0].StartPos != 2) throw new InvalidOperationException("Friend start spot pick failed");
                 var cleared = VdsClient.SetStartPosAsync(addr, "host1", 0, srv.AdminToken).GetAwaiter().GetResult();
                 if (cleared.Lobby.Slots[0].StartPos != 0) throw new InvalidOperationException("Start spot clear failed");
+                // Host places AI armies like the original lobby: free spot -> next unplaced (host first), click again -> next one.
+                var ss = new List<LobbySlotInfo> {
+                    new LobbySlotInfo { Index = 0, Role = "human", ClientId = "host1" },
+                    new LobbySlotInfo { Index = 1, Role = "human", ClientId = "friend1", StartPos = 1 },
+                    new LobbySlotInfo { Index = 2, Role = "ai_hard" },
+                    new LobbySlotInfo { Index = 3, Role = "ai_easy" } };
+                ss = ApplyHostStartSpotClick(ss, 0, 3, false);
+                if (ss[0].StartPos != 3) throw new InvalidOperationException("Host click on free spot should place the host");
+                ss = ApplyHostStartSpotClick(ss, 0, 3, false);
+                if (ss[0].StartPos != 0 || ss[2].StartPos != 3) throw new InvalidOperationException("Click on own spot should hand it to the next AI");
+                ss = ApplyHostStartSpotClick(ss, 0, 5, false);
+                if (ss[0].StartPos != 5) throw new InvalidOperationException("Free spot should take the first unplaced (host)");
+                ss = ApplyHostStartSpotClick(ss, 0, 6, false);
+                if (ss[3].StartPos != 6) throw new InvalidOperationException("Free spot should take the next unplaced AI");
+                if (ApplyHostStartSpotClick(ss, 0, 1, false) != null) throw new InvalidOperationException("Another human's spot must not change");
+                ss = ApplyHostStartSpotClick(ss, 0, 6, true);
+                if (ss[3].StartPos != 0) throw new InvalidOperationException("Right click should free an AI spot");
+                var cfgSlots = VdsClient.FetchStatus(addr, "host1", srv.AdminToken, 2000).Lobby.Slots;
+                int aiIdx = cfgSlots.First(x => x.Role != null && x.Role.StartsWith("ai_")).Index;
+                var placed = ApplyHostStartSpotClick(cfgSlots, 0, 4, false);
+                placed = ApplyHostStartSpotClick(placed, 0, 4, false);
+                var afterAi = VdsClient.UpdateLobbyConfigAsync(addr, srv.AdminToken, null, null, null, placed).GetAwaiter().GetResult();
+                if (afterAi.Lobby.Slots[aiIdx].StartPos != 4 || afterAi.Lobby.Slots[1].PlayerName != "Friend")
+                    throw new InvalidOperationException("Host AI placement via lobby config failed");
                 var renamed = VdsClient.UpdateLobbyConfigAsync(addr, srv.AdminToken, null, null, null, null, false, "Server 1").GetAwaiter().GetResult();
                 if (renamed.ServerName != "Server 1" || renamed.Lobby.AllowSpectators)
                     throw new InvalidOperationException("Rename / allow spectators failed");

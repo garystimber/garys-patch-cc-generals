@@ -456,7 +456,9 @@ Set `ZH_TICK_PROBE=1` only for `node scripts/net-team-events.cjs --no-dump`. Ins
 ## Map preview + start positions (launcher, 2026-12-20)
 - Lobby shows the map's preview (.tga from the mod archives / MapsZH.big / Documents user maps, own TGA decoder in
   MapPreview.cs) with the start spots from MapCache.ini (extentMin/Max + Player_N_Start, original placement math).
-- Click a free spot = your start, click yours again = random. Host: right-click a spot hands it to the next AI army.
+- Click a free spot = your start, click yours again = random. Host, as in the original LAN lobby: left click on a free spot
+  places the first unplaced of {host, AI armies} in slot order; left click on the host's/an AI's spot frees it and places the
+  next unplaced one; right click frees it. Other humans' spots are theirs (launcher self-test covers it).
 - Lobby slot "startPos" (1-based, 0 = random); reset on map change; sent to the server as kind:faction[@team][#pos].
 - DedicatedServer parses "#pos" -> GameSlot::setStartPos(pos-1). Verified: Alpine Assault #1 = top, #2 = bottom.
 - Maps without a .tga (e.g. Armored Fury) show "?" with the spots. Online VDS (manager.js) does not store startPos yet.
