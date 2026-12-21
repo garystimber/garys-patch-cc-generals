@@ -418,6 +418,18 @@ See `docs/CTO2_WORK_ORDERS.md` (WO-1 desktop launch, WO-2 in-window parity, WO-3
   Alive until the match ends); post-game statistics screen; color picker; server-side spectator enforcement; VDS
   manager.js `allowSpectators`/`random` untested (no node here) and not redeployed; auto-update.
 
+## In-game music and fog of war (2026-12-21)
+- **Music:** SkirmishScripts.scb plays `Game_<SIDE>_01..` for the <Local Player>'s side (observers: USA, unknown sides:
+  GLA) and multiplayer scripts play `End_<Side>` / `End_<Side>_Failure` at the end. Scripts run only on the server (no local
+  player there) and music is not forwarded, so the net client had silence. The client now does the same locally
+  (`netClientUpdateMusic`: start after ~3 s, next track when the current one completes, cycle; end track on the result).
+  Log `[NetMusic] Game_USA_01` ... `End_USA` verified in workshop; not checked by ear.
+- **Fog:** the server ghost rule now follows `PartitionData::getShroudedStatus` like the original: with multiplayer.ini
+  `UseShroud = No` the map starts explored and neutral immobile objects (civilian/tech buildings, oil derricks, supply
+  docks, trees) show in the fog from the start, frozen as a ghost; enemy buildings only after they were seen clear; units
+  never. Workshop (Contra): 745 objects on the client at start incl. SupplyDock x4, TechOilDerrick x2, civilian buildings;
+  AI base hidden (0) until scouted (12), 2 building ghosts after the scout died; bandwidth ~0.5 KB/s, hashMismatches=0.
+
 ## Observer (original-style, 2026-12-21)
 Launcher "Spectate" runs `-spectate all` (handshake request 108). The server sends the whole map (every object in scope)
 and, once a second, every player's money/rank/XP (`ObserverEcon`, wire 12) and ScoreKeeper totals (`ObserverScores`, 11).

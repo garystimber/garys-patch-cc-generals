@@ -1865,9 +1865,14 @@ void NetServerManager::buildClientView(
 				slot.snap.ghosts.erase(oid);
 			}
 		}
-		else if (!ownedByViewer && obj->isKindOf(KINDOF_STRUCTURE))
+		else if (!ownedByViewer && (obj->isKindOf(KINDOF_STRUCTURE) || obj->isKindOf(KINDOF_IMMOBILE)))
 		{
 			// Section 2: Fogged enemy/neutral structure keeps last-seen ghost; shrouded drops it.
+			// TheSuperHackers @bugfix QA 2026-12-21 Same rule as the original PartitionData::getShroudedStatus: FOGGED
+			// already means "draw it in the fog" (neutral immobile objects always, enemy buildings once seen). With
+			// multiplayer.ini UseShroud = No the whole map starts explored, so civilian and tech buildings, derricks and
+			// supply docks show in the fog from the start. An object never seen clear is frozen as it is now, like the
+			// original GhostObject snapshot taken when it went into the fog.
 			if (anyFogged)
 			{
 				auto gIt = slot.snap.ghosts.find(oid);
@@ -1878,13 +1883,35 @@ void NetServerManager::buildClientView(
 				else
 				{
 					auto lsIt = slot.snap.lastSeenStructures.find(oid);
+					GhostRecord gr;
+					// Enemy buildings only once seen clear (lastSeen): never send what the player has not seen.
+					const bool neutralToViewer = obj->getTeam() && selfPlayer->getRelationship(obj->getTeam()) == NEUTRAL;
+					if (lsIt == slot.snap.lastSeenStructures.end() && !neutralToViewer)
+						continue;
 					if (lsIt != slot.snap.lastSeenStructures.end())
+						gr = lsIt->second;
+					else
 					{
-						GhostRecord gr = lsIt->second;
-						gr.state.isGhost = true;
-						slot.snap.ghosts[oid] = gr;
-						outClientObjects.push_back(gr.state);
+						if (!extractedFlags[i])
+						{
+							extractSingleObject(obj, extractedCache[i]);
+							extractedFlags[i] = 1u;
+						}
+						gr.state = extractedCache[i];
+						gr.state.shroudClearingRange = 0u;
+						gr.state.visionSpied = false;
+						gr.state.overridableActive = false;
+						if (const Coord3D* pos = obj->getPosition())
+						{
+							gr.worldX = static_cast<float>(pos->x);
+							gr.worldY = static_cast<float>(pos->y);
+							gr.worldZ = static_cast<float>(pos->z);
+						}
+						slot.snap.lastSeenStructures[oid] = gr;
 					}
+					gr.state.isGhost = true;
+					slot.snap.ghosts[oid] = gr;
+					outClientObjects.push_back(gr.state);
 				}
 			}
 			else

@@ -38,6 +38,8 @@
 #include "Common/Team.h"
 #include "Common/PlayerList.h"
 #include "Common/GameAudio.h"
+#include "Common/AudioEventRTS.h"
+#include "Common/AudioHandleSpecialValues.h"
 #include "Common/MiscAudio.h"
 #include "Common/GameEngine.h"
 #include "Common/INI.h"
@@ -1324,6 +1326,70 @@ static constexpr uint64_t NET_RESULT_QUIT_MS   = 12000u; // then the client exit
 // TheSuperHackers @feature QA 2026-12-20 Original score screen after a net match. The server sends every player's
 // ScoreKeeper totals (and human nicknames) before the final result; the client copies them into its players and leaves
 // the match the way the original does, through GameLogic::clearGameData(TRUE), which pushes Menus/ScoreScreen.wnd.
+// TheSuperHackers @feature QA 2026-12-21 In-game music. SkirmishScripts.scb picks the <Local Player>'s side
+// (USA incl. observers / China / GLA by default) and cycles Game_<SIDE>_01.. when a track completes; end-of-match
+// scripts play End_<Side> or End_<Side>_Failure. The net client runs no scripts and the server has no local player,
+// so the client does the same locally.
+static const char* netClientMusicSide(AsciiString& endPrefix)
+{
+	Player* p = ThePlayerList ? ThePlayerList->getLocalPlayer() : nullptr;
+	AsciiString side = (p && p->getPlayerTemplate()) ? p->getPlayerTemplate()->getSide() : AsciiString::TheEmptyString;
+	if (p && p->isPlayerObserver()) side = "America";
+	if (side.startsWith("America")) { endPrefix = "End_USA"; return "Game_USA_"; }
+	if (side.startsWith("China")) { endPrefix = "End_Chi"; return "Game_CHI_"; }
+	endPrefix = "End_GLA";
+	return "Game_GLA_";
+}
+
+static void netClientPlayMusic(const AsciiString& track)
+{
+	if (!TheAudio || track.isEmpty() || !TheAudio->findAudioEventInfo(track))
+		return;
+	TheAudio->removeAudioEvent(AHSV_StopTheMusicFade);
+	AudioEventRTS event(track);
+	event.setShouldFade(TRUE);
+	if (Player* p = ThePlayerList ? ThePlayerList->getLocalPlayer() : nullptr)
+		event.setPlayerIndex(p->getPlayerIndex());
+	TheAudio->addAudioEvent(&event);
+	printf("[NetMusic] %s\n", track.str());
+	fflush(stdout);
+}
+
+static Bool s_netMusicEnded = FALSE;
+
+static void netClientUpdateMusic()
+{
+	static uint64_t s_nextCheckMs = 0;
+	static Int s_track = 0;
+	if (s_netMusicEnded || !TheAudio || TheGlobalData->m_headless)
+		return;
+	const uint64_t now = Net::NetClient::nowMs();
+	if (s_nextCheckMs == 0) { s_nextCheckMs = now + 3000; return; } // the script's short start timer
+	if (now < s_nextCheckMs)
+		return;
+	s_nextCheckMs = now + 1000;
+	if (TheAudio->isMusicPlaying())
+		return;
+	AsciiString endPrefix;
+	const char* prefix = netClientMusicSide(endPrefix);
+	for (Int tries = 0; tries < 2; ++tries)
+	{
+		AsciiString track;
+		track.format("%s%02d", prefix, s_track + 1);
+		if (TheAudio->findAudioEventInfo(track)) { ++s_track; netClientPlayMusic(track); return; }
+		s_track = 0; // past the last track: restart the cycle
+	}
+}
+
+static void netClientEndMusic(Bool won)
+{
+	s_netMusicEnded = TRUE;
+	AsciiString endPrefix;
+	netClientMusicSide(endPrefix);
+	if (!won) endPrefix.concat("_Failure");
+	netClientPlayMusic(endPrefix);
+}
+
 // TheSuperHackers @feature QA 2026-12-21 UTF-8 nickname from the server -> the player's display name.
 static void netClientSetPlayerName(Int playerIndex, const std::string& name)
 {
@@ -1438,16 +1504,19 @@ static void netClientUpdateMatchResult()
 		{
 			case Net::MatchOutcome::Eliminated:
 				wnd = "Menus/LocalDefeat.wnd";
+				netClientEndMusic(FALSE);
 				text = UnicodeString(L"You have been defeated. You can keep watching the match.");
 				s_closeAtMs = now + NET_RESULT_WINDOW_MS;
 				break;
 			case Net::MatchOutcome::Victory:
 				wnd = "Menus/Victorious.wnd";
+				if (!s_netMusicEnded) netClientEndMusic(TRUE);
 				text.format(L"Victory! Winners: %s", winners.str());
 				s_quitAtMs = now + NET_RESULT_QUIT_MS;
 				break;
 			case Net::MatchOutcome::Defeat:
 				wnd = "Menus/Defeat.wnd";
+				if (!s_netMusicEnded) netClientEndMusic(FALSE);
 				text.format(L"Defeat. Winners: %s", winners.str());
 				s_quitAtMs = now + NET_RESULT_QUIT_MS;
 				break;
@@ -1767,6 +1836,7 @@ void GameEngine::update()
 					Net::ClientSnapshotApplier::instance().applyIfNeeded(*TheNetClient);
 					netClientApplyPlayerNames();
 					netClientApplyObserverStats();
+					netClientUpdateMusic();
 					Net::traceStep("input");
 					netClientUpdatePause();
 					netClientUpdateMatchResult();
