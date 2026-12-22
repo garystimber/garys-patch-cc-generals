@@ -29,6 +29,19 @@
 #include "debug/debug.h"
 #include "internal_except.h"
 #include <windows.h>
+
+#if defined(_M_X64)
+// The registers of the 64-bit context. Values print with their low 32 bits; the minidump has the full state.
+#define Eax Rax
+#define Ebx Rbx
+#define Ecx Rcx
+#define Edx Rdx
+#define Esi Rsi
+#define Edi Rdi
+#define Eip Rip
+#define Esp Rsp
+#define Ebp Rbp
+#endif
 #include <commctrl.h>
 
 DebugExceptionhandler::DebugExceptionhandler()
@@ -110,7 +123,7 @@ void DebugExceptionhandler::LogExceptionLocation(Debug &dbg, struct _EXCEPTION_P
   struct _CONTEXT &ctx=*exptr->ContextRecord;
 
   char buf[512];
-  DebugStackwalk::Signature::GetSymbol(ctx.Eip,buf,sizeof(buf));
+  DebugStackwalk::Signature::GetSymbol((unsigned)ctx.Eip,buf,sizeof(buf));
   dbg << "Exception occured at\n" << buf << ".";
 }
 
@@ -120,15 +133,15 @@ void DebugExceptionhandler::LogRegisters(Debug &dbg, struct _EXCEPTION_POINTERS 
 
   dbg << Debug::FillChar('0')
       << Debug::Hex()
-      <<  "EAX:" << Debug::Width(8) << ctx.Eax
-      << " EBX:" << Debug::Width(8) << ctx.Ebx
-      << " ECX:" << Debug::Width(8) << ctx.Ecx << "\n"
-      <<  "EDX:" << Debug::Width(8) << ctx.Edx
-      << " ESI:" << Debug::Width(8) << ctx.Esi
-      << " EDI:" << Debug::Width(8) << ctx.Edi << "\n"
-      <<  "EIP:" << Debug::Width(8) << ctx.Eip
-      << " ESP:" << Debug::Width(8) << ctx.Esp
-      << " EBP:" << Debug::Width(8) << ctx.Ebp << "\n"
+      <<  "EAX:" << Debug::Width(8) << (unsigned)ctx.Eax
+      << " EBX:" << Debug::Width(8) << (unsigned)ctx.Ebx
+      << " ECX:" << Debug::Width(8) << (unsigned)ctx.Ecx << "\n"
+      <<  "EDX:" << Debug::Width(8) << (unsigned)ctx.Edx
+      << " ESI:" << Debug::Width(8) << (unsigned)ctx.Esi
+      << " EDI:" << Debug::Width(8) << (unsigned)ctx.Edi << "\n"
+      <<  "EIP:" << Debug::Width(8) << (unsigned)ctx.Eip
+      << " ESP:" << Debug::Width(8) << (unsigned)ctx.Esp
+      << " EBP:" << Debug::Width(8) << (unsigned)ctx.Ebp << "\n"
       <<  "Flags:" << Debug::Bin() << Debug::Width(32) << ctx.EFlags << Debug::Hex() << "\n"
       <<  "CS:" << Debug::Width(4) << ctx.SegCs
       << " DS:" << Debug::Width(4) << ctx.SegDs
@@ -148,6 +161,7 @@ void DebugExceptionhandler::LogFPURegisters(Debug &dbg, struct _EXCEPTION_POINTE
     return;
   }
 
+#if defined(_M_IX86) || defined(__i386__)
   FLOATING_SAVE_AREA &flt=ctx.FloatSave;
   dbg << Debug::Bin() << Debug::FillChar('0')
       << "CW:" << Debug::Width(16) << (flt.ControlWord&0xffff) << "\n"
@@ -181,6 +195,7 @@ void DebugExceptionhandler::LogFPURegisters(Debug &dbg, struct _EXCEPTION_POINTE
     dbg << "\n";
   }
   dbg << Debug::FillChar() << Debug::Dec();
+#endif
 }
 
 // include exception dialog box
@@ -240,7 +255,7 @@ static BOOL CALLBACK ExceptionDlgProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
 
   // address
   struct _CONTEXT &ctx=*exPtrs->ContextRecord;
-  DebugStackwalk::Signature::GetSymbol(ctx.Eip,regInfo,sizeof(regInfo));
+  DebugStackwalk::Signature::GetSymbol((unsigned)ctx.Eip,regInfo,sizeof(regInfo));
   SendDlgItemMessage(hWnd,102,WM_SETTEXT,0,(LPARAM)regInfo);
 
   // stack
@@ -407,7 +422,7 @@ LONG __stdcall DebugExceptionhandler::ExceptionFilter(struct _EXCEPTION_POINTERS
   // Show a dialog box
   InitCommonControls();
   exPtrs=pExPtrs;
-  DialogBoxIndirect(NULL,(LPDLGTEMPLATE)rcException,nullptr,ExceptionDlgProc);
+  DialogBoxIndirect(NULL,(LPDLGTEMPLATE)rcException,nullptr,(DLGPROC)ExceptionDlgProc);
 
   // Now die
   return EXCEPTION_EXECUTE_HANDLER;

@@ -233,6 +233,11 @@ set(WW3D2_SRC
     ww3dtrig.h
 )
 
+# There is no 64-bit d3dx8.lib.
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
+    list(APPEND WW3D2_SRC d3dx8compat.cpp)
+endif()
+
 add_library(corei_ww3d2 INTERFACE)
 
 target_sources(corei_ww3d2 INTERFACE ${WW3D2_SRC})

@@ -222,6 +222,12 @@ bool NetClient::requestPause(bool pause)
 	return sendFrame(LANE_CONTROL, frame, true);
 }
 
+bool NetClient::requestReplay()
+{
+	std::vector<uint8_t> frame;
+	return encodeFrame(WireMsgType::ReplayRequest, std::vector<uint8_t>(), frame) && sendFrame(LANE_CONTROL, frame, true);
+}
+
 bool NetClient::requestPauseToggle()
 {
 	// Running or counting down to resume -> pause (again); paused -> ask to unpause.
@@ -538,6 +544,28 @@ void NetClient::poll()
 					{
 						if (fv.type == WireMsgType::ObserverScores) m_observerScores = std::move(os);
 						else { m_observerEcon = std::move(os); ++m_observerStatsSeq; }
+					}
+				}
+				else if (fv.type == WireMsgType::ReplayData)
+				{
+					ReplayChunk rc;
+					if (parseReplayChunk(fv.payload, fv.length, rc, err))
+					{
+						if (rc.offset == 0)
+						{
+							m_replay.clear();
+							m_replayTotal = rc.totalBytes;
+						}
+						if (rc.totalBytes == m_replayTotal && rc.offset == m_replay.size())
+						{
+							m_replay.insert(m_replay.end(), rc.bytes.begin(), rc.bytes.end());
+							if (m_replay.size() == m_replayTotal)
+							{
+								++m_replaySeq;
+								std::printf("[NetClient] Replay received: %u bytes\n", static_cast<unsigned>(m_replayTotal));
+								std::fflush(stdout);
+							}
+						}
 					}
 				}
 				else if (fv.type == WireMsgType::PlayerNames)

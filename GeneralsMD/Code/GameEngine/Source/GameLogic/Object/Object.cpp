@@ -5006,6 +5006,11 @@ void Object::onPartitionCellChange()
 void Object::handlePartitionCellMaintenance()
 {
 	handleShroud();
+#ifdef RTS_HAS_NETCODE
+	// TheSuperHackers @performance 2026-12-22 Only the AI and scripts read the threat and value maps, and they run on the server.
+	if (TheGlobalData->m_connectAddr.isNotEmpty())
+		return;
+#endif
 	handleValueMap();
 	handleThreatMap();
 }

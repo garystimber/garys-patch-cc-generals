@@ -126,6 +126,12 @@ public:
 	const MatchScores& observerScores() const { return m_observerScores; }
 	const MatchScores& observerEcon() const { return m_observerEcon; }
 	uint32_t observerStatsSeq() const { return m_observerStatsSeq; }
+	// TheSuperHackers @feature QA 2026-12-22 Replay of the match, recorded by the server.
+	bool requestReplay();
+	const std::vector<uint8_t>& replay() const { return m_replay; }  // complete once replaySeq() has gone up
+	uint32_t replaySeq() const { return m_replaySeq; }
+	bool isReplayArriving() const { return m_replayTotal != 0 && m_replay.size() < m_replayTotal; }
+
 	bool isMatchOver() const
 	{
 		return m_matchResult.outcome == MatchOutcome::Victory || m_matchResult.outcome == MatchOutcome::Defeat ||
@@ -196,6 +202,9 @@ private:
 	MatchScores                   m_observerScores;
 	MatchScores                   m_observerEcon;
 	uint32_t                      m_observerStatsSeq = 0;
+	std::vector<uint8_t>          m_replay;
+	uint32_t                      m_replayTotal = 0;
+	uint32_t                      m_replaySeq = 0;
 
 	// Event stream state & telemetry
 	PlaybackQueue m_playback;

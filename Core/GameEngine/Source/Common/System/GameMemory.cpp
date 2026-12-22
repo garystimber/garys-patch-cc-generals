@@ -136,7 +136,7 @@ DECLARE_PERF_TIMER(MemoryPoolInitFilling)
 
 #ifdef MEMORYPOOL_BOUNDINGWALL
 
-	#define WALLCOUNT (2)	// default setting of 8 requires 4*4*2==32 extra bytes PER BLOCK
+	#define WALLCOUNT (sizeof(void*) / 2)	// default setting of 8 requires 4*4*2==32 extra bytes PER BLOCK
 	#define WALLSIZE	(WALLCOUNT * sizeof(Int))
 
 #endif
@@ -201,7 +201,12 @@ static Bool theMainInitFlag = false;
 // PRIVATE PROTOTYPES
 // ----------------------------------------------------------------------------
 
+// 64-bit compilers may use aligned 16 byte instructions on memory from operator new.
+#if defined(_WIN64) || defined(__LP64__)
+#define MEM_BOUND_ALIGNMENT 16
+#else
 #define MEM_BOUND_ALIGNMENT 8
+#endif
 static_assert((MEM_BOUND_ALIGNMENT & (MEM_BOUND_ALIGNMENT-1)) == 0, "MEM_BOUND_ALIGNMENT must be a power of two");
 #ifdef MEMORYPOOL_BOUNDINGWALL
 static_assert(WALLSIZE % MEM_BOUND_ALIGNMENT == 0, "WALLSIZE must keep user data aligned");
@@ -1092,7 +1097,7 @@ Bool MemoryPoolSingleBlock::debugCheckUnderrun()
 
 #ifdef MEMORYPOOL_BOUNDINGWALL
 	Int *p = (Int*)(((char*)getUserDataNoDbg()) - WALLSIZE);
-	for (Int i = 0; i < WALLCOUNT; i++, p++)
+	for (Int i = 0; i < (Int)WALLCOUNT; i++, p++)
 	{
 		if (*p != m_wallPattern+i)
 		{
@@ -1117,7 +1122,7 @@ Bool MemoryPoolSingleBlock::debugCheckOverrun()
 
 #ifdef MEMORYPOOL_BOUNDINGWALL
 	Int *p = (Int*)(((char*)getUserDataNoDbg()) + m_logicalSize);
-	for (Int i = 0; i < WALLCOUNT; i++, p++)
+	for (Int i = 0; i < (Int)WALLCOUNT; i++, p++)
 	{
 		if (*p != m_wallPattern-i)
 		{
@@ -1141,11 +1146,11 @@ void MemoryPoolSingleBlock::debugFillInWalls()
 	Int i;
 
 	p = (Int*)(((char*)getUserDataNoDbg()) - WALLSIZE);
-	for (i = 0; i < WALLCOUNT; i++)
+	for (i = 0; i < (Int)WALLCOUNT; i++)
 		*p++ = m_wallPattern+i;
 
 	p = (Int*)(((char*)getUserDataNoDbg()) + m_logicalSize);
-	for (i = 0; i < WALLCOUNT; i++)
+	for (i = 0; i < (Int)WALLCOUNT; i++)
 		*p++ = m_wallPattern-i;
 
 	#ifdef MEMORYPOOL_INTENSE_VERIFY

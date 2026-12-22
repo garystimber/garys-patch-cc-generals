@@ -40,6 +40,8 @@ set(WWLIB_SRC
     inisup.h
     iostruct.h
     jshell.cpp
+    jobpool.cpp
+    jobpool.h
     LISTNODE.h
     mempool.h
     mmsys.h

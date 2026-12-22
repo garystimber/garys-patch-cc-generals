@@ -1954,11 +1954,14 @@ bool GameLogic::onDozerConstruct(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &curr
 	#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
 	// Validate after preceding selection commands have executed, before charging or placing.
 	const auto seq=msg->placementSequence();
+	// TheSuperHackers @feature QA 2026-12-22 Orders of netcode players carry one extra argument, so that a replay
+	// of the match refuses the same building sites as the server did.
+	const bool checked=msg->getArgumentCount() > (msg->getType() == GameMessage::MSG_DOZER_CONSTRUCT ? 3 : 4);
 	auto refuse=[&](LegalBuildCode code) {
 		Net::reportPlacementFailure(msg->getPlayerIndex(),seq,static_cast<uint16_t>(msg->getType()),code);
 		return false;
 	};
-	if (seq) {
+	if (checked) {
 		if (!place || !constructorObject || constructorObject->getControllingPlayer()!=getMessagePlayer(msg))
 			return refuse(LBC_GENERIC_FAILURE);
 		if (msg->getType() == GameMessage::MSG_DOZER_CONSTRUCT) {
@@ -1983,7 +1986,7 @@ bool GameLogic::onDozerConstruct(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &curr
 		TheBuildAssistant->buildObjectNow( constructorObject, place, &loc, angle,
 																				constructorObject->getControllingPlayer() );
 #if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
-		if (seq && !built) return refuse(LBC_GENERIC_FAILURE);
+		if (checked && !built) return refuse(LBC_GENERIC_FAILURE);
 #endif
 	}
 	else
@@ -2001,7 +2004,7 @@ bool GameLogic::onDozerConstruct(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &curr
 		TheBuildAssistant->buildObjectLineNow( constructorObject, place, &loc, &locEnd, angle,
 																						constructorObject->getControllingPlayer() );
 #if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
-		if (seq && !built) return refuse(LBC_GENERIC_FAILURE);
+		if (checked && !built) return refuse(LBC_GENERIC_FAILURE);
 #endif
 	}
 

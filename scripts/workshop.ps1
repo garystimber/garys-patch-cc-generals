@@ -10,6 +10,7 @@
 # Player 0 is you (the client). Player 1 is an easy AI to shoot at; owner -1 spawns neutral objects.
 param(
     [string]$Exe = "$PSScriptRoot\..\build\win32-netcode-qa\GeneralsMD\Release\generalszh.exe",
+    [string]$ServerExe = "",   # for example the 64-bit server
     [string]$GameDir = "",
     [string]$Mod = "",
     [string]$ClientMod = "",
@@ -24,6 +25,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Exe = (Resolve-Path $Exe).Path
+$ServerExe = if ($ServerExe) { (Resolve-Path $ServerExe).Path } else { $Exe }
 if (-not $GameDir) {
     $steam = 'C:\Program Files (x86)\Steam\steamapps\common\Command & Conquer Generals - Zero Hour'
     $reg = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Electronic Arts\EA Games\Command and Conquer Generals Zero Hour' -ErrorAction SilentlyContinue
@@ -36,7 +38,7 @@ New-Item -ItemType Directory -Force $logs | Out-Null
 $modArg = if ($Mod) { " -mod `"$Mod`"" } else { "" }
 
 $srvArgs = "-dedicated -map `"$Map`" -players $Players -seed 1 -port $Port -startTimeout 600 -testApi $ServerApi$modArg"
-$srv = Start-Process $Exe -WorkingDirectory $GameDir -ArgumentList $srvArgs -RedirectStandardOutput "$logs\server.log" -RedirectStandardError "$logs\server.err" -PassThru -WindowStyle Hidden
+$srv = Start-Process $ServerExe -WorkingDirectory $GameDir -ArgumentList $srvArgs -RedirectStandardOutput "$logs\server.log" -RedirectStandardError "$logs\server.err" -PassThru -WindowStyle Hidden
 Write-Host "Server pid $($srv.Id), API 127.0.0.1:$ServerApi, log $logs\server.log"
 Start-Sleep 6
 

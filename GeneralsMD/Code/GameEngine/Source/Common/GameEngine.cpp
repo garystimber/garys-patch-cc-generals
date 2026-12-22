@@ -1454,6 +1454,99 @@ static void netClientApplyPlayerNames()
 		TheControlBar->populateObserverList();
 }
 
+// TheSuperHackers @feature QA 2026-12-22 The server records the match in the original replay format and sends it when the
+// match ends, or when this player leaves early. Every match gets its own file in the Replays folder.
+static void netClientSaveReplay()
+{
+	static uint32_t s_savedSeq = 0;
+	if (TheNetClient->replaySeq() == s_savedSeq)
+		return;
+	s_savedSeq = TheNetClient->replaySeq();
+	std::vector<uint8_t> bytes = TheNetClient->replay();
+
+	// The header has a free text field after its fixed part (see RecorderClass::startRecording). The launcher puts the
+	// patch version and the mod there, to know later what to start the replay with.
+	static const size_t NAME_OFFSET = 28;
+	wchar_t tag[256];
+	const DWORD tagLen = GetEnvironmentVariableW(L"ZH_REPLAY_TAG", tag, ARRAY_SIZE(tag));
+	if (tagLen > 0 && tagLen < ARRAY_SIZE(tag))
+	{
+		size_t end = NAME_OFFSET;
+		while (end + 1 < bytes.size() && (bytes[end] != 0 || bytes[end + 1] != 0))
+			end += 2;
+		if (end + 1 < bytes.size())
+		{
+			const uint8_t* t = reinterpret_cast<const uint8_t*>(tag);
+			bytes.erase(bytes.begin() + NAME_OFFSET, bytes.begin() + end);
+			bytes.insert(bytes.begin() + NAME_OFFSET, t, t + tagLen * sizeof(wchar_t));
+		}
+	}
+
+	// "2026-12-22 19-10 Tournament Desert"
+	AsciiString map = TheGlobalData->m_mapName;
+	const char* slash = max(strrchr(map.str(), '\\'), strrchr(map.str(), '/'));
+	if (slash) map = AsciiString(slash + 1);
+	if (map.endsWithNoCase(".map")) map.truncateBy(4);
+	SYSTEMTIME st;
+	GetLocalTime(&st);
+	const AsciiString dir = RecorderClass::getReplayDir();
+	CreateDirectoryA(dir.str(), nullptr);
+	for (Int copy = 1; copy < 100; ++copy)
+	{
+		AsciiString name, path;
+		name.format("%04d-%02d-%02d %02d-%02d %s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, map.str());
+		if (copy > 1)
+		{
+			AsciiString suffix;
+			suffix.format(" (%d)", copy);
+			name.concat(suffix);
+		}
+		path.format("%s%s%s", dir.str(), name.str(), RecorderClass::getReplayExtention().str());
+		HANDLE file = CreateFileA(path.str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (file == INVALID_HANDLE_VALUE)
+		{
+			if (GetLastError() == ERROR_FILE_EXISTS)
+				continue;
+			printf("[NetReplay] cannot write %s (error %u)\n", path.str(), static_cast<unsigned>(GetLastError()));
+			break;
+		}
+		DWORD written = 0;
+		const BOOL ok = WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size();
+		CloseHandle(file);
+		if (!ok)
+		{
+			DeleteFileA(path.str());
+			printf("[NetReplay] writing %s failed\n", path.str());
+			break;
+		}
+		TheRecorder->setNetReplayFileName(name);
+		printf("[NetReplay] saved %s (%u bytes)\n", path.str(), static_cast<unsigned>(bytes.size()));
+		break;
+	}
+	fflush(stdout);
+}
+
+// Leaving a running match: ask for the replay so far and close as soon as it is here. Never hold the player for long.
+static uint64_t s_netLeaveAskedMs = 0;
+
+static void netClientBeginLeave()
+{
+	if (s_netLeaveAskedMs != 0)
+		return;
+	s_netLeaveAskedMs = Net::NetClient::nowMs();
+	if (TheNetClient->replaySeq() == 0 && !TheNetClient->isReplayArriving())
+		TheNetClient->requestReplay();
+}
+
+static void netClientUpdateLeave()
+{
+	if (s_netLeaveAskedMs == 0 || TheGameEngine->getQuitting())
+		return;
+	const uint64_t waited = Net::NetClient::nowMs() - s_netLeaveAskedMs;
+	if (TheNetClient->replaySeq() != 0 || waited >= (TheNetClient->isReplayArriving() ? 10000u : 2000u))
+		TheGameEngine->setQuitting(TRUE);
+}
+
 static Bool s_netScoreScreenPending = FALSE;
 static Bool s_netScoreScreenShown = FALSE;
 
@@ -1565,7 +1658,8 @@ static void netClientUpdateMatchResult()
 			s_window = nullptr;
 		}
 	}
-	if (s_quitAtMs != 0 && now >= s_quitAtMs)
+	// A long replay may still be on its way: the score screen drops the connection, so give it a few more seconds.
+	if (s_quitAtMs != 0 && now >= s_quitAtMs && (!TheNetClient->isReplayArriving() || now >= s_quitAtMs + 7000u))
 	{
 		s_quitAtMs = 0;
 		if (TheNetClient->matchScoresSeq() != 0 && !TheGlobalData->m_headless)
@@ -1593,11 +1687,11 @@ static void netClientForwardLocalCommands()
 		// TheSuperHackers @bugfix QA 2026-12-17 "Exit Game" ends in MSG_CLEAR_GAME_DATA, which the net client
 		// drops below (the server owns the game). Leaving a net match means closing this client: the server
 		// pauses for the dropped player and the launcher offers Reconnect.
-		if (type == GameMessage::MSG_CLEAR_GAME_DATA && !TheGameEngine->getQuitting())
+		if (type == GameMessage::MSG_CLEAR_GAME_DATA && !TheGameEngine->getQuitting() && s_netLeaveAskedMs == 0)
 		{
 			printf("[NetClient] Exit Game chosen, leaving the match\n");
 			fflush(stdout);
-			TheGameEngine->setQuitting(TRUE);
+			netClientBeginLeave();
 		}
 
 		if (type > GameMessage::MSG_BEGIN_NETWORK_MESSAGES && type < GameMessage::MSG_END_NETWORK_MESSAGES)
@@ -1839,9 +1933,11 @@ void GameEngine::update()
 					netClientUpdateMusic();
 					Net::traceStep("input");
 					netClientUpdatePause();
+					netClientSaveReplay();
 					netClientUpdateMatchResult();
 					netTestProductionInput();
 					netClientForwardLocalCommands();
+					netClientUpdateLeave();
 					if (TheNetClient->hasValidBaseline())
 						playNetworkEvents(*TheNetClient, Net::ClientSnapshotApplier::instance().renderFrame());
 					Net::traceStep("logic");

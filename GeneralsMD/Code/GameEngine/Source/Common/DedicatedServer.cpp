@@ -621,6 +621,21 @@ int DedicatedServer::run()
 		slot.reset();
 		if (i < static_cast<Int>(players.size()))
 		{
+#ifdef RTS_HAS_NETCODE
+			if (players[i].state == SLOT_PLAYER)
+			{
+				// TheSuperHackers @feature QA 2026-12-22 Nicknames for the replay. , : ; separate fields in its header.
+				const std::string utf8 = netServer.slotPlayerName(i);
+				WideChar wide[Net::MAX_PLAYER_NAME_BYTES + 1] = {};
+				const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), wide, Net::MAX_PLAYER_NAME_BYTES);
+				UnicodeString name;
+				for (int c = 0; c < n; ++c)
+					if (wide[c] >= L' ' && wide[c] != L',' && wide[c] != L':' && wide[c] != L';')
+						name.concat(wide[c]);
+				slot.setState(SLOT_PLAYER, name.isEmpty() ? UnicodeString(L"Player") : name);
+			}
+			else
+#endif
 			slot.setState(players[i].state);
 			slot.setPlayerTemplate(players[i].playerTemplate);
 			slot.setColor(-1);

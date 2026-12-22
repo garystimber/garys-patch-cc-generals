@@ -161,7 +161,20 @@
             "displayName": "Windows 32bit Netcode (VCPKG) Release",
             "cacheVariables": {
                 "VCPKG_TARGET_TRIPLET": "x86-windows",
-                "RTS_BUILD_OPTION_NETCODE": "ON"
+                "RTS_BUILD_OPTION_NETCODE": "ON",
+                "CMAKE_INTERPROCEDURAL_OPTIMIZATION": "ON"
+            }
+        },
+        {
+            "name": "win64-netcode",
+            "inherits": "win32-netcode",
+            "displayName": "Windows 64bit Netcode (VCPKG) Release, work in progress",
+            "architecture": {
+                "value": "x64",
+                "strategy": "external"
+            },
+            "cacheVariables": {
+                "VCPKG_TARGET_TRIPLET": "x64-windows"
             }
         },
         {

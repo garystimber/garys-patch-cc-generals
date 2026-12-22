@@ -33,6 +33,8 @@
 
 #include "DbgHelpLoader.h"
 
+#if defined(_M_IX86) || defined(__i386__)
+
 //*****************************************************************************
 //	Prototypes
 //*****************************************************************************
@@ -633,6 +635,83 @@ void DumpExceptionInfo( unsigned int u, EXCEPTION_POINTERS* e_info )
 	DEBUG_LOG_RAW(("\n"));
 }
 
+
+#else // 64-bit
+
+// TheSuperHackers @feature 2026-12-22 Module and offset only: look them up in the PDB, or open the minidump.
+AsciiString g_LastErrorDump;
+
+static void WriteStackLine(void *address, void (*callback)(const char*))
+{
+	char module[MAX_PATH] = "?";
+	HMODULE handle = nullptr;
+	if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			(LPCSTR)address, &handle))
+		GetModuleFileNameA(handle, module, ARRAY_SIZE(module));
+	const char *name = strrchr(module, '\\');
+
+	char line[MAX_PATH + 64];
+	snprintf(line, ARRAY_SIZE(line), "  %s+0x%llx", name ? name + 1 : module,
+		(unsigned long long)((char *)address - (char *)handle));
+	if (g_LastErrorDump.isNotEmpty())
+	{
+		g_LastErrorDump.concat(line);
+		g_LastErrorDump.concat("\n");
+	}
+	if (callback)
+		callback(line);
+	else
+		DEBUG_LOG(("%s", line));
+}
+
+void FillStackAddresses(void **addresses, unsigned int count, unsigned int skip)
+{
+	const unsigned int got = CaptureStackBackTrace(skip + 1, count, addresses, nullptr);
+	for (unsigned int i = got; i < count; ++i)
+		addresses[i] = nullptr;
+}
+
+void StackDumpFromAddresses(void **addresses, unsigned int count, void (*callback)(const char *))
+{
+	for (; count > 0 && *addresses != nullptr; --count, ++addresses)
+		WriteStackLine(*addresses, callback);
+}
+
+void StackDump(void (*callback)(const char*))
+{
+	void *addresses[32];
+	FillStackAddresses(addresses, ARRAY_SIZE(addresses), 1);
+	StackDumpFromAddresses(addresses, ARRAY_SIZE(addresses), callback);
+}
+
+void GetFunctionDetails(void *pointer, char *name, char *filename, unsigned int *linenumber, unsigned int *address)
+{
+	if (name)
+		strcpy(name, "<Unknown>");
+	if (filename)
+		strcpy(filename, "<Unknown>");
+	if (linenumber)
+		*linenumber = 0xFFFFFFFF;
+	if (address)
+		*address = 0xFFFFFFFF;
+}
+
+void DumpExceptionInfo( unsigned int u, EXCEPTION_POINTERS* e_info )
+{
+	const EXCEPTION_RECORD *record = e_info->ExceptionRecord;
+	g_LastErrorDump.format("Exception code %08lX\n", record->ExceptionCode);
+	if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
+	{
+		AsciiString access;
+		access.format("Access address %p was %s\n", (void *)record->ExceptionInformation[1],
+			record->ExceptionInformation[0] ? "written to" : "read from");
+		g_LastErrorDump.concat(access);
+	}
+	WriteStackLine(record->ExceptionAddress, nullptr);
+	StackDump(nullptr);
+}
+
+#endif
 
 #pragma pack(pop)
 

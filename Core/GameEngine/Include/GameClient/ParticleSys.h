@@ -632,6 +632,10 @@ public:
 
 	ParticleSystemID getSystemID() const { return m_systemID; }	///< get unique system ID
 
+	// TheSuperHackers @performance 2026-12-22 Own position in the manager list, for removal without a search.
+	void friend_setManagerListIterator(std::list<ParticleSystem*>::iterator it) { m_managerListIterator = it; }
+	std::list<ParticleSystem*>::iterator friend_getManagerListIterator() const { return m_managerListIterator; }
+
 	void setPosition( const Coord3D *pos );			///< set the position of the particle system
 	void getPosition( Coord3D *pos );				///< get the position of the particle system
 	void setLocalTransform( const Matrix3D *matrix );	///< set the system's local transform
@@ -786,6 +790,7 @@ protected:
 
 	Coord3D						m_velCoeff;											///< scalar value multiplied by all velocity parameters
 	Real							m_countCoeff;										///< scalar value multiplied by burst count
+	std::list<ParticleSystem*>::iterator m_managerListIterator;	///< set by the manager, not saved
 	Real							m_delayCoeff;										///< scalar value multiplied by burst delay
 	Real							m_sizeCoeff;										///< scalar value multiplied by initial size
 

@@ -38,6 +38,10 @@ file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/BuildVersion.h
 
 if(MSVC)
     target_link_options(z_generals PRIVATE "/NODEFAULTLIB:libci.lib")
+    if(RTS_BUILD_OPTION_NETCODE AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+        # 4 GB instead of 2 GB of address space on 64-bit Windows. Large mods come close to the 2 GB limit.
+        target_link_options(z_generals PRIVATE "/LARGEADDRESSAWARE")
+    endif()
 endif()
 
 target_include_directories(z_generals PRIVATE

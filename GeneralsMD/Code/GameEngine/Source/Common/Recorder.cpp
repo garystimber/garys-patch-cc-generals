@@ -336,6 +336,7 @@ RecorderClass::RecorderClass()
 	m_archiveReplays = FALSE;
 	m_nextFrame = 0;
 	m_wasDesync = FALSE;
+	m_startedWithReplay = FALSE;
 	init(); // just for the heck of it.
 }
 
@@ -459,7 +460,12 @@ void RecorderClass::updateRecord()
 		if (msg->getType() == GameMessage::MSG_NEW_GAME &&
 			 msg->getArgument(0)->integer != GAME_SHELL &&
 			 msg->getArgument(0)->integer != GAME_SINGLE_PLAYER && // Due to the massive amount of scripts that use <local player> in GC and single player, replays have been cut for them.
-			 msg->getArgument(0)->integer != GAME_NONE)
+			 msg->getArgument(0)->integer != GAME_NONE
+#ifdef RTS_HAS_NETCODE
+			 // TheSuperHackers @feature QA 2026-12-22 A net client simulates nothing: the server records the match and sends the replay.
+			 && TheGlobalData->m_connectAddr.isEmpty()
+#endif
+			 )
 		{
 			const GameMode originalGameMode = (GameMode)msg->getArgument(0)->integer;
 			DEBUG_LOG(("RecorderClass::updateRecord() - original game is mode %d", originalGameMode));
@@ -699,6 +705,51 @@ void RecorderClass::stopRecording() {
 			archiveReplay(m_fileName);
 	}
 	m_fileName.clear();
+}
+
+/**
+ * TheSuperHackers @feature QA 2026-12-22 Copy the running recording and close the copy, so that it plays back up to the
+ * current frame. The recording itself goes on.
+ */
+Bool RecorderClass::captureRecording(std::vector<UnsignedByte>& out)
+{
+	out.clear();
+	if (m_file == nullptr || m_mode != RECORDERMODETYPE_RECORD || !m_file->flush())
+		return FALSE;
+
+	AsciiString path = getReplayDir();
+	path.concat(m_fileName);
+	File *copy = TheFileSystem->openFile(path.str(), File::READ | File::BINARY);
+	if (copy == nullptr)
+		return FALSE;
+	const Int size = copy->size();
+	if (size > (Int)(disconOffset + MAX_SLOTS * sizeof(Bool)))
+	{
+		out.resize(size);
+		if (copy->read(&out[0], size) != size)
+			out.clear();
+	}
+	copy->close();
+	if (out.empty())
+		return FALSE;
+
+	const replay_time_t endTime = (replay_time_t)time(nullptr);
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	memcpy(&out[endTimeOffset], &endTime, sizeof(endTime));
+	memcpy(&out[frameCountOffset], &frame, sizeof(frame));
+
+	// The record that ends every replay (see writeToFile): frame, type, player index, no arguments.
+	const GameMessage::Type type = GameMessage::MSG_CLEAR_GAME_DATA;
+	const Int playerIndex = 0;
+	const UnsignedByte numTypes = 0;
+	const UnsignedByte *p = (const UnsignedByte *)&frame;
+	out.insert(out.end(), p, p + sizeof(frame));
+	p = (const UnsignedByte *)&type;
+	out.insert(out.end(), p, p + sizeof(type));
+	p = (const UnsignedByte *)&playerIndex;
+	out.insert(out.end(), p, p + sizeof(playerIndex));
+	out.push_back(numTypes);
+	return TRUE;
 }
 
 /**
@@ -1094,6 +1145,7 @@ void RecorderClass::loadQueuedReplay()
 {
 	const AsciiString filename = TheGlobalData->m_loadReplayGame;
 	TheWritableGlobalData->m_loadReplayGame.clear();
+	m_startedWithReplay = TRUE;
 
 	ReplayHeader header;
 	if (!readReplayHeader(header, filename, FALSE))
@@ -1628,6 +1680,14 @@ RecorderClass::CullBadCommandsResult RecorderClass::cullBadCommands() {
 AsciiString RecorderClass::getReplayDir()
 {
 	AsciiString tmp = TheGlobalData->getPath_UserData();
+#ifdef RTS_HAS_NETCODE
+	// TheSuperHackers @feature QA 2026-12-22 The server's working recording stays out of the player's replay list.
+	if (TheGlobalData->m_dedicated)
+	{
+		tmp.concat("ServerReplays\\");
+		return tmp;
+	}
+#endif
 	tmp.concat("Replays\\");
 	return tmp;
 }
@@ -1730,6 +1790,13 @@ AsciiString RecorderClass::getLastReplayFileName()
 #endif
 
 	AsciiString filename;
+#ifdef RTS_HAS_NETCODE
+	if (TheGlobalData->m_dedicated)
+	{
+		filename.format("Match_%d", TheGlobalData->m_dedicatedPort);
+		return filename;
+	}
+#endif
 	if (rts::ClientInstance::getInstanceId() > 1u)
 	{
 		filename.format("%s_Instance%.2u", lastReplayFileName, rts::ClientInstance::getInstanceId());

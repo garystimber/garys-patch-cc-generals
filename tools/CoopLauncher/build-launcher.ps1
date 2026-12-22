@@ -81,6 +81,7 @@ $csFiles = @(
   (Join-Path $srcDir "LanDiscovery.cs"),
   (Join-Path $srcDir "MapPreview.cs"),
   (Join-Path $srcDir "Theme.cs"),
+  (Join-Path $srcDir "Replays.cs"),
   (Join-Path $srcDir "MainWindow.cs"),
   (Join-Path $srcDir "Program.cs")
 )

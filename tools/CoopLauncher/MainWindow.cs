@@ -18,7 +18,7 @@ namespace ZeroHourCoopLauncher
     // Gary's Patch launcher window, GenLauncher layout:
     // left = tab strip + page (Host a local game / Find a lobby/server / Options / Reconnect),
     // right = title, action buttons, Options, mod tile, Exit launcher, version box.
-    public sealed class MainWindow : Window
+    public sealed partial class MainWindow : Window
     {
         // Set by build-launcher.ps1: CI stamps v<VERSION>.<run number>, local builds use v<VERSION>.
         public const string LauncherVersion = BuildInfo.Version;
@@ -225,6 +225,8 @@ namespace ZeroHourCoopLauncher
             _tabFind = MakeTab(L.T("Find a lobby/server"), () => ShowPage("find"));
             tabs.Children.Add(_tabHost);
             tabs.Children.Add(_tabFind);
+            _tabReplays = MakeTab(L.T("Replays"), () => ShowPage("replays"));
+            tabs.Children.Add(_tabReplays);
             g.Children.Add(tabs);
 
             var pageHost = new Border
@@ -239,10 +241,12 @@ namespace ZeroHourCoopLauncher
             _pageFind = BuildFindPage();
             _pageOptions = BuildOptionsPage();
             _pageReconnect = BuildReconnectPage();
+            _pageReplays = BuildReplaysPage();
             pages.Children.Add(_pageLobby);
             pages.Children.Add(_pageFind);
             pages.Children.Add(_pageOptions);
             pages.Children.Add(_pageReconnect);
+            pages.Children.Add(_pageReplays);
             pageHost.Child = pages;
             Grid.SetRow(pageHost, 1);
             g.Children.Add(pageHost);
@@ -830,10 +834,13 @@ namespace ZeroHourCoopLauncher
             _pageReconnect.Visibility = reconnect ? Visibility.Visible : Visibility.Collapsed;
             _pageFind.Visibility = page == "find" ? Visibility.Visible : Visibility.Collapsed;
             _pageOptions.Visibility = page == "options" ? Visibility.Visible : Visibility.Collapsed;
+            _pageReplays.Visibility = page == "replays" ? Visibility.Visible : Visibility.Collapsed;
+            _tabReplays.Style = Res(page == "replays" ? "GoldTabActive" : "GoldButton");
             _tabHost.Style = Res(page == "lobby" ? "GoldTabActive" : "GoldButton");
             _tabFind.Style = Res(page == "find" ? "GoldTabActive" : "GoldButton");
             _btnOptions.Style = Res(page == "options" ? "GoldTabActive" : "GoldButton");
             if (page == "find") RenderServerList();
+            if (page == "replays") RenderReplayList();
         }
 
         private bool GameRunning()
@@ -2201,30 +2208,31 @@ namespace ZeroHourCoopLauncher
             LaunchGameClient(0, true, false);
         }
 
-        private void LaunchGameClient(int slotIndex, bool spectate, bool isAutoLaunch)
+        private bool CheckGameFiles()
         {
             if (!File.Exists(_paths.GeneralsExe))
             {
                 ShowActionError("generalszh.exe not found at: " + _paths.GeneralsExe);
-                return;
+                return false;
             }
             if (string.IsNullOrEmpty(_cfg.GameDir) || !File.Exists(Path.Combine(_cfg.GameDir, "INIZH.big")))
             {
                 ShowActionError(L.T("Pick your Zero Hour folder first (Options → Zero Hour folder → Browse)."));
-                return;
+                return false;
             }
-            if (!spectate && GameRunning()) return;
+            return true;
+        }
 
-            string serverMod = _lastStatus != null && _lastStatus.Lobby != null ? _lastStatus.Lobby.Mod : "";
-            var matchedMod = ModMatcher.FindLocalMod(serverMod, _localMods);
-            if (!string.IsNullOrEmpty(serverMod) && matchedMod == null)
+        private bool StageModForGame(string modName, out string stagedMod, out string stagedClientMod)
+        {
+            stagedMod = "";
+            stagedClientMod = "";
+            var matchedMod = ModMatcher.FindLocalMod(modName, _localMods);
+            if (!string.IsNullOrEmpty(modName) && matchedMod == null)
             {
-                ShowActionError(L.F("You are missing the mod \"{0}\".\nInstall it with GenLauncher, then pick your Zero Hour folder again in Options.", serverMod));
-                return;
+                ShowActionError(L.F("You are missing the mod \"{0}\".\nInstall it with GenLauncher, then pick your Zero Hour folder again in Options.", modName));
+                return false;
             }
-
-            string stagedMod = "";
-            string stagedClientMod = "";
             try
             {
                 if (matchedMod != null && !string.IsNullOrEmpty(matchedMod.RelativeOrFullPath))
@@ -2237,39 +2245,41 @@ namespace ZeroHourCoopLauncher
                     if (addons.Count > 0)
                         stagedClientMod = SystemHelper.StageMod(_cfg.GameDir, addons[0], addons.Skip(1), AppendLog);
                 }
+                return true;
             }
             catch (Exception ex)
             {
                 ShowActionError(L.F("Could not prepare the mod: {0}", ex.Message));
-                return;
+                return false;
             }
+        }
 
-            SaveConfig();
-            string host = VdsClient.ExtractHost(_activeServerAddr);
-            int gamePort = (_lastStatus != null && _lastStatus.GamePort > 0) ? _lastStatus.GamePort : 8088;
-
-            var sb = new StringBuilder();
-            sb.AppendFormat("-connect {0}:{1} -name \"{2}\" {3} {4}", host, gamePort,
-                GetCleanPlayerName().Replace("\"", ""), spectate ? "-spectate" : "-slot", spectate ? "all" : slotIndex.ToString()); // observer: whole map, like the original
+        private void AppendGameArgs(StringBuilder sb, string stagedMod, string stagedClientMod)
+        {
             if (_cfg.Windowed) sb.Append(" -win");
             sb.AppendFormat(" -xres {0} -yres {1}", _cfg.Width, _cfg.Height);
             if (!string.IsNullOrEmpty(stagedMod)) sb.AppendFormat(" -mod \"{0}\"", stagedMod);
             if (!string.IsNullOrEmpty(stagedClientMod)) sb.AppendFormat(" -clientMod \"{0}\"", stagedClientMod);
             if (_cfg.CameraScale > 1.001)
                 sb.AppendFormat(" -cameraHeightScale {0}", _cfg.CameraScale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture));
+        }
 
-            AppendLog("[Client] Launching: generalszh.exe " + sb);
+        // replayTag: what the game writes into the replay of this match (null when it only plays one).
+        private Process StartGameProcess(string args, string replayTag, Action onExited)
+        {
+            AppendLog("[Client] Launching: generalszh.exe " + args);
             try
             {
                 var psi = new ProcessStartInfo
                 {
                     FileName = _paths.GeneralsExe,
                     WorkingDirectory = _cfg.GameDir,
-                    Arguments = sb.ToString(),
+                    Arguments = args,
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true
                 };
+                if (replayTag != null) psi.EnvironmentVariables["ZH_REPLAY_TAG"] = replayTag;
                 var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
                 proc.OutputDataReceived += (s, e) => { if (e.Data != null) AppendLog("[Game] " + e.Data); };
                 proc.ErrorDataReceived += (s, e) => { if (e.Data != null) AppendLog("[Game ERR] " + e.Data); };
@@ -2278,21 +2288,48 @@ namespace ZeroHourCoopLauncher
                     int ec = 0;
                     try { ec = proc.ExitCode; } catch { }
                     AppendLog("[Client] Game exited (code=" + ec + ")");
-                    Dispatcher.BeginInvoke(new Action(async () => { _renderedLobbySig = ""; await PollActiveServerAsync(); }));
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (_page == "replays") RenderReplayList();
+                        if (onExited != null) onExited();
+                    }));
                 };
                 proc.Start();
                 proc.BeginOutputReadLine();
                 proc.BeginErrorReadLine();
-                if (!spectate)
-                {
-                    _clientProc = proc;
-                    if (_lastStatus != null) _launchedMatchId = _lastStatus.MatchId;
-                    _renderedLobbySig = "";
-                }
+                return proc;
             }
             catch (Exception ex)
             {
                 ShowActionError(L.F("Could not start Zero Hour:\n{0}", ex.Message));
+                return null;
+            }
+        }
+
+        private void LaunchGameClient(int slotIndex, bool spectate, bool isAutoLaunch)
+        {
+            if (!CheckGameFiles()) return;
+            if (!spectate && GameRunning()) return;
+
+            string serverMod = _lastStatus != null && _lastStatus.Lobby != null ? _lastStatus.Lobby.Mod : "";
+            string stagedMod, stagedClientMod;
+            if (!StageModForGame(serverMod, out stagedMod, out stagedClientMod)) return;
+
+            SaveConfig();
+            string host = VdsClient.ExtractHost(_activeServerAddr);
+            int gamePort = (_lastStatus != null && _lastStatus.GamePort > 0) ? _lastStatus.GamePort : 8088;
+
+            var sb = new StringBuilder();
+            sb.AppendFormat("-connect {0}:{1} -name \"{2}\" {3} {4}", host, gamePort,
+                GetCleanPlayerName().Replace("\"", ""), spectate ? "-spectate" : "-slot", spectate ? "all" : slotIndex.ToString()); // observer: whole map, like the original
+            AppendGameArgs(sb, stagedMod, stagedClientMod);
+            var proc = StartGameProcess(sb.ToString(), ReplayFile.MakeTag(LauncherVersion, serverMod),
+                async () => { _renderedLobbySig = ""; await PollActiveServerAsync(); });
+            if (proc != null && !spectate)
+            {
+                _clientProc = proc;
+                if (_lastStatus != null) _launchedMatchId = _lastStatus.MatchId;
+                _renderedLobbySig = "";
             }
         }
 
@@ -2457,6 +2494,15 @@ namespace ZeroHourCoopLauncher
                 ShowPage("find");
             }
             else if (state == "options") ShowPage("options");
+            else if (state == "replays")
+            {
+                _previewReplays = new List<ReplayFile>
+                {
+                    new ReplayFile { Path = "2026-12-22 19-10 Twilight Flame.rep", Version = LauncherVersion, Mod = "Contra 10.0.2 Beta 2 Patch 1", Map = "twilight flame", Length = TimeSpan.FromSeconds(2714), Players = new List<string> { "Commander", "Alex" }, AiCount = 2 },
+                    new ReplayFile { Path = "best comeback.rep", Version = "v0.1.3", Map = "tournament desert", Length = TimeSpan.FromSeconds(4215), Players = new List<string> { "Sam" }, AiCount = 1 }
+                };
+                ShowPage("replays");
+            }
             else ShowPage("lobby");
         }
 
@@ -2529,6 +2575,25 @@ namespace ZeroHourCoopLauncher
                     throw new InvalidOperationException("Update version compare failed");
                 if (SanitizeNick("  a,b:c;defghijklmnop") != "abcdefghijkl")
                     throw new InvalidOperationException("Nickname rules failed");
+                // Replay header: tag, map, players (UTF-8), length; files without the tag are left out.
+                string repDir = Path.Combine(Path.GetTempPath(), "gp-replay-test-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(repDir);
+                try
+                {
+                    foreach (var tagged in new[] { true, false })
+                        using (var w = new BinaryWriter(File.Create(Path.Combine(repDir, tagged ? "a.rep" : "b.rep"))))
+                        {
+                            w.Write(Encoding.ASCII.GetBytes("GENREP")); w.Write(1); w.Write(2); w.Write(30 * 65); w.Write(new byte[10]);
+                            w.Write(Encoding.Unicode.GetBytes((tagged ? ReplayFile.MakeTag("v9", "My Mod 1") : "Last Replay") + "\0")); w.Write(new byte[16]);
+                            w.Write(Encoding.Unicode.GetBytes("Version\0Build\0")); w.Write(new byte[12]);
+                            w.Write(Encoding.UTF8.GetBytes("US=1;M=07maps/some map;MC=1;S=HИгрок,0,0,TT,-1,2,-1,0,1:CH,-1,9,-1,1:X:X:;\0"));
+                        }
+                    var reps = ReplayFile.List(repDir);
+                    if (reps.Count != 1 || reps[0].Version != "v9" || reps[0].Mod != "My Mod 1" || reps[0].Map != "some map" ||
+                        reps[0].Length.TotalSeconds != 65 || reps[0].AiCount != 1 || reps[0].Players.Single() != "Игрок")
+                        throw new InvalidOperationException("Replay header read failed");
+                }
+                finally { Directory.Delete(repDir, true); }
                 lobbyCheck = "OK";
             }
 

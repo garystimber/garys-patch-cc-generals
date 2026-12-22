@@ -31,6 +31,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <memory>
 #include <vector>
 
 #include <steam/steamnetworkingsockets.h>
@@ -97,6 +98,7 @@ public:
 
 	static void rejectPlacement(int playerIndex, uint32_t seq, uint16_t type, int code);
 	int  humanSlotCount() const;
+	std::string slotPlayerName(int slotIndex) const; // nickname from the handshake, empty if nobody joined
 	int  connectedHumanCount() const;
 	bool allHumanSlotsFilled() const;
 	uint64_t receivedUserCmdCount() const { return m_receivedUserCmdCount; }
@@ -246,6 +248,9 @@ private:
 		int                 pausesUsed = 0; // survives reconnects; reset at match start
 		bool                defeated = false;                 // eliminated (VictoryConditions); reset at match start
 		MatchOutcome        outcome = MatchOutcome::None;     // last result sent to this slot
+		std::shared_ptr<const std::vector<uint8_t>> replay;   // replay being sent to this client (null = none)
+		size_t              replayOffset = 0;
+		double              lastReplayRequestSec = -1.0e9;
 	};
 
 	static void onConnectionStatusChangedStatic(SteamNetConnectionStatusChangedCallback_t* info);
@@ -263,6 +268,11 @@ private:
 	bool pauserConnected() const;
 	int  connectedPlayerCount() const; // connected humans that are not spectators
 	void sendMatchResultTo(SlotStateInfo& slot);
+	// TheSuperHackers @feature QA 2026-12-22 Match replay for the players: sent at match end, or on request to a player who leaves early.
+	void handleReplayRequest(HSteamNetConnection hConn);
+	void pumpReplays();
+	static std::shared_ptr<const std::vector<uint8_t>> captureReplay();
+	std::shared_ptr<const std::vector<uint8_t>> m_finalReplay;
 	std::string slotDisplayName(const SlotStateInfo& slot) const;
 	void extractSingleObject(const Object* obj, NetObjectState& outState);
 	void buildClientView(

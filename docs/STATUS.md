@@ -3,7 +3,7 @@
 > **Rule:** every AI or human working on this repo reads this file first and updates it at the end of every step
 > (a step = anything committed). Commit this file together with the code it describes. See `AGENTS.md`.
 
-Last updated: 2026-12-17 by Claude (personal data removed for public release; weapon fire visuals for all units, Protocol v16; end of match: victory/defeat/elimination, Protocol v15; Contra X desktop QA: PASS + HIGH no end-of-match handling, MEDIUM Contra tick spikes; v14 friend ZIP + Debian bundle at 00e057b, 2-PC RDP pause PASS; pause rejoin fix, auto-resume + C1/anims/promotions verified, v14 friend ZIP; C1 client crash fixed + Dota-style match pause, Protocol v14; see "C1 fix + Dota-style match pause"). Previous: 2026-12-16 by Antigravity (real desktop GPU QA Run 3: **16/16 PASS, 0 SKIP, 0 FAIL** on `a545b94` exe / `39c7339` script; see below). Previous: 2026-12-16 by Claude (QA, `2bb50f0`). Branch: `netcode/main`.
+Last updated: 2026-12-22 by Claude (replay saving, see "Replays"; before that: 64-bit server works, CPU work, see "64-bit, portability and CPU work"; before that: personal data removed for public release; weapon fire visuals for all units, Protocol v16; end of match: victory/defeat/elimination, Protocol v15; Contra X desktop QA: PASS + HIGH no end-of-match handling, MEDIUM Contra tick spikes; v14 friend ZIP + Debian bundle at 00e057b, 2-PC RDP pause PASS; pause rejoin fix, auto-resume + C1/anims/promotions verified, v14 friend ZIP; C1 client crash fixed + Dota-style match pause, Protocol v14; see "C1 fix + Dota-style match pause"). Previous: 2026-12-16 by Antigravity (real desktop GPU QA Run 3: **16/16 PASS, 0 SKIP, 0 FAIL** on `a545b94` exe / `39c7339` script; see below). Previous: 2026-12-16 by Claude (QA, `2bb50f0`). Branch: `netcode/main`.
 
 **Roles from 2026-12-14:** CTO (Claude) = specs, review, acceptance. CTO2 (ChatGPT) = completed WO-4 mod hash & tunnel guard (`4d7308f`). Antigravity = takeover for Protocol v13 (Rally Points, all Contra X / Vanilla General's abilities & vision replication, Debian `amd64` Docker Compose headless server + GUI VDS control). Work queue: `docs/CTO2_WORK_ORDERS.md`.
 
@@ -418,6 +418,32 @@ See `docs/CTO2_WORK_ORDERS.md` (WO-1 desktop launch, WO-2 in-window parity, WO-3
   Alive until the match ends); post-game statistics screen; color picker; server-side spectator enforcement; VDS
   manager.js `allowSpectators`/`random` untested (no node here) and not redeployed; auto-update.
 
+## 64-bit, portability and CPU work (Claude, 2026-12-22)
+The owner wants one codebase that runs on Windows x64, Linux and ARM Mac. This is the first part.
+
+**CPU (32-bit, measured; Contra X, 448 units per army, one client).** Compare only runs from the same session: the PC itself was slower in the evening.
+- Same session, old -> new build: 73.7 -> 88.6 fps with one army, 34.5 -> 44.8 with two. Earlier session: 45.9 -> 64 with two armies, 45 -> 58 with three.
+- `WWLib/jobpool.*`: portable worker threads (half of the logical processors, 1 to 8; `ZH_THREADS=1` turns them off).
+  Used for skinned meshes on the client and for encoding the snapshots of all clients on the server.
+- Removed useless client work (threat/value maps), slow list searches (`processDestroyList`, particle systems), and turned on link-time optimization.
+- 32-bit netcode builds can use 4 GB of memory (`/LARGEADDRESSAWARE`), tested with all memory below 2 GB taken.
+- Still slow: pathfinding with 1000+ units piled up (server ticks of 50-200 ms). Direct3D submission stays on one thread.
+
+**64-bit Windows build** (preset `win64-netcode`):
+- Everything compiles and links. The dedicated server works: Contra X AI match to the end with a clean exit, and a match with two
+  32-bit clients, a spectator and a reconnect, 0 hash mismatches. Speed is about the same as 32-bit, memory about 85 MB higher.
+- The 64-bit **client does not run yet**: Windows has no 64-bit `d3d8.dll`, and Miles (audio) and Bink (video) are 32-bit DLLs.
+- 32-bit and 64-bit servers end with different logic CRCs. This does not matter for server-authoritative play, but do not mix them in the
+  original lockstep mode or when comparing replays.
+- Fixed on the way: `mempool.h` overwrote its block links (crash at exit), 16-byte alignment in `GameMemory.cpp`, the 32-bit registry view,
+  crash handlers without x86 assembly. A 64-bit crash log shows module+offset only; use the minidump.
+- `WW3D2/d3dx8compat.cpp` replaces the D3DX8 functions that the game uses with portable code. Compared with the original library:
+  math and format conversion equal, mipmaps, scaling and DXT within one step per channel. DXT3/5 blocks with the colors in reverse order
+  differ on purpose (the old library decodes them unlike the hardware does).
+
+**Next for Linux / ARM Mac:** compile the server on Linux (`long` is 64-bit there: `bittype.h`, `TARGA.h`; Windows API use in engine files),
+then the client: a portable Direct3D 8 layer (candidate: DXVK, not tried), audio instead of Miles, FFmpeg instead of Bink, window and input.
+
 ## In-game music and fog of war (2026-12-21)
 - **Music:** SkirmishScripts.scb plays `Game_<SIDE>_01..` for the <Local Player>'s side (observers: USA, unknown sides:
   GLA) and multiplayer scripts play `End_<Side>` / `End_<Side>_Failure` at the end. Scripts run only on the server (no local
@@ -538,8 +564,36 @@ navigating parasite missile attach (dome FX). Not tested: Kell Ambush/GPS Scramb
 before the final MatchResult; older clients ignore it): every non-neutral player's ScoreKeeper totals (`ScoreKeeper::NetTotals`, 12
 ints incl. kills of own units kept apart so calculateScore matches) plus human nicknames. When the result window closes the client
 copies them into its players, disconnects and leaves through `GameLogic::clearGameData(TRUE)` like the original, which pushes the
-skirmish score screen. Exit closes the client; Save Replay is disabled (a client replay cannot play back). Verified in workshop:
+skirmish score screen. Exit closes the client; Save Replay copies the replay received from the server (see "Replays"). Verified in workshop:
 Easy AI 15 units / 4 lost / 6 buildings / 300 supplies, Workshop 4 destroyed; protocol tests pass (round-trip, truncation, bad count).
 
 **Still open:** rare particle modules (Particle Uplink,
 Firestorm, WaveGuide, FlightDeck).
+
+## Replays (Claude, 2026-12-22)
+**What players get.** Every match is saved automatically to the original folder
+(`Documents\Command and Conquer Generals Zero Hour Data\Replays\YYYY-MM-DD HH-MM <map>.rep`); nothing is ever overwritten. Leaving with
+Exit Game saves the match so far; spectators get the file too. "Save Replay" on the score screen saves a copy under a chosen name. The
+launcher has a "Replays" page: list, Watch (starts the game with the mod of that match), open folder, warning when another version recorded it.
+
+**How it works.** The server simulates the match, so it records the original `.rep` (`...\ServerReplays\Match_<port>.rep`) and sends it at
+match end, or on request, in pieces (wire types 13 `ReplayData`, 14 `ReplayRequest`; Protocol stays 16, older peers ignore them).
+The unused text field of the header holds `GP|<launcher version>|<mod>` (`ZH_REPLAY_TAG`), which the launcher reads.
+
+**Bugs found while testing.**
+- The server's CRCs were recorded for its hidden observer, so playback never compared them and any desync passed as clean. They now belong
+  to slot 0 and are held back one frame like in an ordinary game; recorded earlier, windowed playback paused at frame 100.
+- The launcher's Watch did not pass `-useCwd`, so the game looked for its data next to its exe.
+- Refused building sites: the server marks building orders, so playback repeats the same placement checks.
+
+**Verified (QA build, headless playback, CRC compared every 100 frames, 0 mismatches):** AI matches of 9000 (vanilla) and 6000 frames
+(Contra X); human orders with two refused sites and a pause; Contra X human orders; disconnect + reconnect; Contra X with five different
+`-clientMod` folders including the real add-on one. Negative controls fail as they must: damaged CRC (frame 8099), Contra X replay without
+the mod (frame 0). In a window: a vanilla and a Contra X + add-on replay run to the score screen, OK closes the game. File received and
+saved: winner, Exit Game (closes in 0.2 s), spectator; Save Replay copy is identical. Protocol tests and launcher self-test pass. Shipping (LTO) and 64-bit builds: AI matches on both and human orders on shipping, 0 mismatches, damaged controls fail.
+
+**Not verified:** the picture during playback (Direct3D was not drawing in the remote desktop session; state was read through the test
+API), the launcher's Watch button by hand, matches longer than 5 minutes.
+**Limits:** Alt+F4 or a crash saves nothing. A replay needs the same game version; 32-bit and 64-bit builds cannot play each other's.
+`ws.*` workshop commands are not recorded, so such matches desync on playback.
+**QA helpers:** `ZH_CRC_PARTS=1` prints the CRC part by part; `-testApi` now also works with `-loadreplay`.

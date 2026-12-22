@@ -1220,6 +1220,47 @@ bool encodeMatchScores(const MatchScores& msg, std::vector<uint8_t>& outFrame, W
 	return encodeFrame(type, payload, outFrame);
 }
 
+bool encodeReplayChunk(const ReplayChunk& msg, std::vector<uint8_t>& outFrame)
+{
+	if (msg.bytes.empty() || msg.bytes.size() > MAX_REPLAY_CHUNK_BYTES || msg.totalBytes > MAX_REPLAY_BYTES ||
+		msg.offset > msg.totalBytes || msg.bytes.size() > msg.totalBytes - msg.offset)
+		return false;
+	std::vector<uint8_t> payload;
+	payload.reserve(8 + msg.bytes.size());
+	ByteWriter w(payload);
+	w.writeU32(msg.totalBytes);
+	w.writeU32(msg.offset);
+	w.writeBytes(msg.bytes.data(), msg.bytes.size());
+	return encodeFrame(WireMsgType::ReplayData, payload, outFrame);
+}
+
+bool parseReplayChunk(const uint8_t* payload, size_t len, ReplayChunk& outMsg, ParseError& outErr)
+{
+	outMsg = ReplayChunk{};
+	if (len > MAX_PAYLOAD_BYTES)
+	{
+		outErr = ParseError::OversizedPayload;
+		return false;
+	}
+	if (!payload || len <= 8)
+	{
+		outErr = ParseError::Truncated;
+		return false;
+	}
+	ByteReader r(payload, len);
+	r.readU32(outMsg.totalBytes);
+	r.readU32(outMsg.offset);
+	const size_t count = len - 8;
+	if (outMsg.totalBytes > MAX_REPLAY_BYTES || outMsg.offset > outMsg.totalBytes || count > outMsg.totalBytes - outMsg.offset)
+	{
+		outErr = ParseError::InvalidFieldValue;
+		return false;
+	}
+	outMsg.bytes.assign(payload + 8, payload + len);
+	outErr = ParseError::Ok;
+	return true;
+}
+
 bool parseMatchScores(const uint8_t* payload, size_t len, MatchScores& outMsg, ParseError& outErr)
 {
 	outMsg = MatchScores{};

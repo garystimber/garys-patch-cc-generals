@@ -25,6 +25,7 @@
 #pragma once
 
 #include "Common/MessageStream.h"
+#include <vector>
 #include "GameNetwork/GameInfo.h"
 
 enum GameMode CPP_11(: Int);
@@ -118,6 +119,10 @@ public:
 
 	// Methods dealing with recording.
 	void updateRecord();															///< The update function for recording.
+	Bool captureRecording(std::vector<UnsignedByte>& out);	///< Copy of the running recording, closed so that it plays back up to now.
+	void setNetReplayFileName(const AsciiString& name) { m_netReplayFileName = name; }	///< Net client: replay received from the server (no extension).
+	AsciiString getNetReplayFileName() const { return m_netReplayFileName; }
+	Bool wasStartedWithReplay() const { return m_startedWithReplay; }	///< The game was started just to watch a replay (-loadreplay).
 
 	// Methods dealing with playback.
 	void updatePlayback();														///< The update function for playing back a file.
@@ -215,6 +220,8 @@ protected:
 
 	ReplayGameInfo m_gameInfo;
 	Bool m_wasDesync;
+	Bool m_startedWithReplay;
+	AsciiString m_netReplayFileName;
 
 	Bool m_doingAnalysis;
 	Bool m_archiveReplays;														///< if true, each replay is archived to the replay archive folder after recording

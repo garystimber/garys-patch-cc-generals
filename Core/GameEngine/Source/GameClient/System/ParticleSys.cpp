@@ -3555,6 +3555,7 @@ void ParticleSystemManager::friend_addParticleSystem( ParticleSystem *particleSy
 {
 	DEBUG_ASSERTCRASH(particleSystemToAdd != nullptr, ("ParticleSystemManager::friend_addParticleSystem: ParticleSystem is null"));
 	m_allParticleSystemList.push_back(particleSystemToAdd);
+	particleSystemToAdd->friend_setManagerListIterator(--m_allParticleSystemList.end());
 	m_systemMap[particleSystemToAdd->getSystemID()] = particleSystemToAdd;
 	++m_particleSystemCount;
 }
@@ -3564,7 +3565,11 @@ void ParticleSystemManager::friend_addParticleSystem( ParticleSystem *particleSy
 // ------------------------------------------------------------------------------------------------
 void ParticleSystemManager::friend_removeParticleSystem( ParticleSystem *particleSystemToRemove )
 {
-	ParticleSystemListIt it = std::find(m_allParticleSystemList.begin(), m_allParticleSystemList.end(), particleSystemToRemove);
+	// A system that is registered under its ID knows its place in the list. Search only when it is not (save game load).
+	const ParticleSystemIDMap::const_iterator known = m_systemMap.find(particleSystemToRemove->getSystemID());
+	ParticleSystemListIt it = (known != m_systemMap.end() && known->second == particleSystemToRemove)
+		? particleSystemToRemove->friend_getManagerListIterator()
+		: std::find(m_allParticleSystemList.begin(), m_allParticleSystemList.end(), particleSystemToRemove);
 	if (it != m_allParticleSystemList.end()) {
 		m_systemMap.erase((*it)->getSystemID());
 		m_allParticleSystemList.erase(it);

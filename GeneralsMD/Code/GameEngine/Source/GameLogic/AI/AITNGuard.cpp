@@ -507,8 +507,8 @@ StateReturnType AITNGuardOuterState::update()
 {
 #ifdef RTS_HAS_NETCODE
 	// TheSuperHackers @fix CTO2 2026-12-14 A tunnel guard can lose its attack substate before update.
-	// Match the ordinary guard and onEnter() no-target transition, without changing offline play.
-	if (!m_attackState && TheGlobalData && TheGlobalData->m_dedicated)
+	// Match the ordinary guard and onEnter() no-target transition. Replays of the match need it as well.
+	if (!m_attackState)
 		return STATE_SUCCESS;
 #endif
 	Object *owner = getMachineOwner();

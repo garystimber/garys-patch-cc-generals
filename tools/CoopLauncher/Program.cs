@@ -39,7 +39,7 @@ namespace ZeroHourCoopLauncher
                     if (!string.IsNullOrEmpty(previewDir))
                     {
                         Directory.CreateDirectory(previewDir);
-                        foreach (var st in new[] { "host", "guest", "find", "options", "reconnect" })
+                        foreach (var st in new[] { "host", "guest", "find", "options", "replays", "reconnect" })
                             RenderStatePng(win, st, Path.Combine(previewDir, st + ".png"));
                     }
                     else

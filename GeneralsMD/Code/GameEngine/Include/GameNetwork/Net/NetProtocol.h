@@ -75,6 +75,9 @@ enum class WireMsgType : uint8_t
 	PlayerNames      = 10, // S->C (Lane 0) human nicknames at match start, MatchScores layout with zero values (older clients ignore it)
 	ObserverScores   = 11, // S->C (Lane 0) whole-map observers: score totals once a second, MatchScores layout
 	ObserverEcon     = 12, // S->C (Lane 0) whole-map observers: values[0..2] = money, rank, skill points
+	// TheSuperHackers @feature QA 2026-12-22 Match replay (.rep) for the players; older peers ignore both types.
+	ReplayData       = 13, // S->C (Lane 0) one piece of the server-recorded replay
+	ReplayRequest    = 14, // C->S (Lane 0) empty payload: player leaves early and wants the replay so far
 	UserCmd          = 10, // C->S (Lane 1)
 	CommandReject    = 11, // S->C (Lane 1)
 	// TheSuperHackers @feature S3-02 Snapshot stream and client acks on Lane 3 (unreliable).
@@ -350,6 +353,18 @@ struct MatchScores
 };
 bool encodeMatchScores(const MatchScores& msg, std::vector<uint8_t>& outFrame, WireMsgType type = WireMsgType::MatchScores);
 bool parseMatchScores(const uint8_t* payload, size_t len, MatchScores& outMsg, ParseError& outErr);
+
+// TheSuperHackers @feature QA 2026-12-22 Replay transfer. Payload: u32 total size, u32 offset, bytes. Pieces arrive in order.
+static constexpr size_t MAX_REPLAY_BYTES       = 32 * 1024 * 1024;
+static constexpr size_t MAX_REPLAY_CHUNK_BYTES = MAX_PAYLOAD_BYTES - 8;
+struct ReplayChunk
+{
+	uint32_t             totalBytes = 0;
+	uint32_t             offset = 0;
+	std::vector<uint8_t> bytes;
+};
+bool encodeReplayChunk(const ReplayChunk& msg, std::vector<uint8_t>& outFrame);
+bool parseReplayChunk(const uint8_t* payload, size_t len, ReplayChunk& outMsg, ParseError& outErr);
 
 // Framing encode/parse (u8 type, u16 length, payload).
 bool encodeFrame(WireMsgType type, const std::vector<uint8_t>& payload, std::vector<uint8_t>& outFrame);

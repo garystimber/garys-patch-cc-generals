@@ -33,6 +33,8 @@
 #include "internal_io.h"
 #include <stdlib.h>
 #include <windows.h>
+#include <intrin.h>
+#include <stdint.h>
 #include <Utility/stdio_adapter.h>
 #include <Utility/stringex.h>
 #include <new>      // needed for placement new prototype
@@ -307,7 +309,9 @@ bool Debug::SkipNext()
   // do not implement this function inline, we do need
   // a valid frame pointer here!
   unsigned help;
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(_M_IX86)
+  help=(unsigned)(uintptr_t)_ReturnAddress(); // only a hash key, the low bits are enough
+#elif defined(_MSC_VER)
   __asm
   {
     mov eax,[ebp+4]   // return address
@@ -436,10 +440,7 @@ bool Debug::AssertDone()
           break;
         case IDRETRY:
 #if defined(_MSC_VER)
-          __asm
-          {
-            int 0x03
-          }
+          __debugbreak();
 #elif defined(__GNUC__)
           __builtin_trap();
 #else
@@ -713,10 +714,7 @@ bool Debug::CrashDone(bool die)
             break;
           case IDRETRY:
 #if defined(_MSC_VER)
-            __asm
-            {
-              int 0x03
-            }
+            __debugbreak();
 #elif defined(__GNUC__)
             __builtin_trap();
 #else
@@ -906,8 +904,8 @@ Debug& Debug::operator<<(const void *ptr)
   (*this) << "ptr:";
   if (ptr)
   {
-    char help[9];
-    (*this) << "0x" << _ultoa((unsigned long)ptr,help,16);
+    char help[2*sizeof(void*)+1];
+    (*this) << "0x" << _ui64toa((uintptr_t)ptr,help,16);
   }
   else
     (*this) << "null";
@@ -939,7 +937,7 @@ Debug& Debug::operator<<(const MemDump &dump)
   {
     // address
     char buf[9];
-    sprintf(buf,"%08x",dump.m_absAddr?unsigned(cur):cur-dump.m_startPtr);
+    sprintf(buf,"%08x",dump.m_absAddr?unsigned((uintptr_t)cur):unsigned(cur-dump.m_startPtr));
     operator<<(buf);
 
     // items
@@ -1017,9 +1015,9 @@ bool Debug::IsLogEnabled(const char *fileOrGroup)
   // to be used from the D_ISLOG macros only and those guarantee
   // that we are having real static strings let's use
   // that strings address as frame address...
-  FrameHashEntry *e=Instance.LookupFrame((unsigned)fileOrGroup);
+  FrameHashEntry *e=Instance.LookupFrame((unsigned)(uintptr_t)fileOrGroup);
   if (!e)
-    e=Instance.AddFrameEntry((unsigned)fileOrGroup,FrameTypeLog,fileOrGroup,0);
+    e=Instance.AddFrameEntry((unsigned)(uintptr_t)fileOrGroup,FrameTypeLog,fileOrGroup,0);
   if (e->status==Unknown)
     Instance.UpdateFrameStatus(*e);
   return e->status==NoSkip;

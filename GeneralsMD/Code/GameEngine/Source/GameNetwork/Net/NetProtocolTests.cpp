@@ -1374,6 +1374,38 @@ int main()
 		EXPECT_TRUE(!Net::encodeMatchScores(ms, frame));
 	}
 
+	// Replay transfer pieces: round trip, and every malformed size or offset is refused.
+	{
+		Net::ReplayChunk c;
+		c.totalBytes = 10000; c.offset = 4088;
+		c.bytes.assign(Net::MAX_REPLAY_CHUNK_BYTES, 0xAB);
+		std::vector<uint8_t> frame;
+		Net::FrameView fv;
+		Net::ParseError err = Net::ParseError::Ok;
+		EXPECT_TRUE(Net::encodeReplayChunk(c, frame));
+		EXPECT_TRUE(Net::parseFrame(frame.data(), frame.size(), fv, err));
+		EXPECT_EQ(fv.type, Net::WireMsgType::ReplayData);
+		Net::ReplayChunk o;
+		EXPECT_TRUE(Net::parseReplayChunk(fv.payload, fv.length, o, err));
+		EXPECT_TRUE(o.totalBytes == 10000u && o.offset == 4088u && o.bytes == c.bytes);
+		for (size_t cut = 0; cut <= 8; ++cut)
+			EXPECT_TRUE(!Net::parseReplayChunk(fv.payload, cut, o, err));
+		c.offset = 9999;
+		EXPECT_TRUE(!Net::encodeReplayChunk(c, frame));
+		c.offset = 0xFFFFFFFFu;
+		EXPECT_TRUE(!Net::encodeReplayChunk(c, frame));
+		std::vector<uint8_t> bad(fv.payload, fv.payload + fv.length);
+		bad[4] = bad[5] = bad[6] = bad[7] = 0xFF;
+		EXPECT_TRUE(!Net::parseReplayChunk(bad.data(), bad.size(), o, err));
+		bad[4] = bad[5] = bad[6] = bad[7] = 0;
+		bad[3] = 0xFF;
+		EXPECT_TRUE(!Net::parseReplayChunk(bad.data(), bad.size(), o, err));
+		c.offset = 0; c.bytes.push_back(0);
+		EXPECT_TRUE(!Net::encodeReplayChunk(c, frame));
+		c.bytes.clear();
+		EXPECT_TRUE(!Net::encodeReplayChunk(c, frame));
+	}
+
 	// Protocol v16: WEAPON_FIRE events (client replays shots on its own drawable).
 	{
 		EXPECT_EQ(Net::PROTOCOL_VERSION, 16);

@@ -2646,13 +2646,24 @@ void GameLogic::processDestroyList()
 		UpdateModulePtr sleepyUpdatesForThisObject[MAX_SUO];
 		Int numSUO = 0;
 
-		for (std::vector<UpdateModulePtr>::iterator it2 = m_sleepyUpdates.begin(); it2 != m_sleepyUpdates.end(); ++it2)
+		// TheSuperHackers @performance 2026-12-22 Ask the object for its modules instead of scanning every module in the
+		// world per destroyed object. Sorted by heap index, so they are erased in the same order as the scan gave.
+		for (BehaviorModule** b = currentObject->getBehaviorModules(); b && *b; ++b)
 		{
-			UpdateModulePtr u = *it2;
-			if (u->friend_getObject() == currentObject && numSUO < MAX_SUO)
-			{
-				sleepyUpdatesForThisObject[numSUO++] = u;
-			}
+#ifdef DIRECT_UPDATEMODULE_ACCESS
+			UpdateModulePtr u = (UpdateModulePtr)((*b)->getUpdate());
+#else
+			UpdateModulePtr u = (*b)->getUpdate();
+#endif
+			if (!u || numSUO >= MAX_SUO)
+				continue;
+			const Int heapIndex = u->friend_getIndexInLogic();
+			if (heapIndex < 0)
+				continue;
+			Int slot = numSUO++;
+			for (; slot > 0 && sleepyUpdatesForThisObject[slot - 1]->friend_getIndexInLogic() > heapIndex; --slot)
+				sleepyUpdatesForThisObject[slot] = sleepyUpdatesForThisObject[slot - 1];
+			sleepyUpdatesForThisObject[slot] = u;
 		}
 
 		for (--numSUO; numSUO >= 0; --numSUO)
@@ -3870,6 +3881,18 @@ void GameLogic::update()
 	Bool generateForSolo = isSoloGameOrReplay && ((m_frame % REPLAY_CRC_INTERVAL) == 0);
 #endif // DEBUG_CRC
 
+#ifdef RTS_TEST_API
+	static const bool printCrcParts = getenv("ZH_CRC_PARTS") != nullptr;
+	if (printCrcParts && !(generateForSolo || generateForMP) && (m_frame < 20 || m_frame % 10 == 0) && isInGame() && getGameMode() != GAME_SHELL)
+		getCRC( CRC_RECALC );
+#endif
+	static GameMessage *s_serverCRC = nullptr;
+	if (s_serverCRC != nullptr && m_frame > 0)
+	{
+		TheCommandList->appendMessage(s_serverCRC);
+		s_serverCRC = nullptr;
+	}
+
 	if (generateForSolo || generateForMP)
 	{
 		m_CRC = getCRC( CRC_RECALC );
@@ -3882,6 +3905,14 @@ void GameLogic::update()
 		GameMessage *msg = newInstance(GameMessage)(msgType);
 		msg->appendIntegerArgument(m_CRC);
 
+		// TheSuperHackers @bugfix QA 2026-12-22 The dedicated server's local player is an extra observer, but replay playback
+		// only compares the CRCs of the recorded local slot (0). Record them for that slot, or desyncs go unnoticed.
+		if (TheGlobalData->m_dedicated && !isPlayback)
+		{
+			if (const Player *first = ThePlayerList->getPlayerFromSlotIndex(0))
+				msg->friend_setPlayerIndex(first->getPlayerIndex());
+		}
+
 		// TheSuperHackers @info helmutbuhler 13/04/2025
 		// During replay simulation, we bypass TheMessageStream and instead put the CRC message
 		// directly into TheCommandList because we don't update TheMessageStream during simulation.
@@ -3889,7 +3920,17 @@ void GameLogic::update()
 		GameMessageList *messageList = TheMessageStream;
 		if (TheGlobalData->m_dedicated || (TheRecorder && TheRecorder->getMode() == RECORDERMODETYPE_SIMULATION_PLAYBACK))
 			messageList = TheCommandList;
-		messageList->appendMessage(msg);
+
+		// TheSuperHackers @bugfix QA 2026-12-22 In an ordinary game TheMessageStream delivers and records the CRC one frame later.
+		// Windowed playback relies on that: its own CRC takes the same way, and a recorded CRC that comes first is compared
+		// with nothing. So the server holds its CRC back for one frame too.
+		if (TheGlobalData->m_dedicated && !isPlayback)
+		{
+			deleteInstance(s_serverCRC);
+			s_serverCRC = msg;
+		}
+		else
+			messageList->appendMessage(msg);
 
 		DEBUG_LOG(("Appended %sCRC on frame %d: %8.8X", isPlayback ? "Playback " : "", m_frame, m_CRC));
 	}
@@ -4313,6 +4354,12 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 	{
 		xferCRC->xferSnapshot( obj );
 	}
+#ifdef RTS_TEST_API
+	// QA: ZH_CRC_PARTS=1 prints the running CRC after every part, to find where a replay leaves the recorded match.
+	static const bool printParts = getenv("ZH_CRC_PARTS") != nullptr;
+	const UnsignedInt objectsCRC = xferCRC->getCRC();
+	UnsignedInt partitionCRC = 0, playersCRC = 0;
+#endif
 	UnsignedInt seed = GetGameLogicRandomSeedCRC();
 	if (isInGameLogicUpdate())
 	{
@@ -4330,6 +4377,9 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 	marker = "MARKER:ThePartitionManager";
 	xferCRC->xferAsciiString(&marker);
 	xferCRC->xferSnapshot( ThePartitionManager );
+#ifdef RTS_TEST_API
+	partitionCRC = xferCRC->getCRC();
+#endif
 	if (isInGameLogicUpdate())
 	{
 		CRCGEN_LOG(("CRC after partition manager for frame %d is 0x%8.8X", m_frame, xferCRC->getCRC()));
@@ -4352,6 +4402,9 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 	marker = "MARKER:ThePlayerList";
 	xferCRC->xferAsciiString(&marker);
 	xferCRC->xferSnapshot( ThePlayerList );
+#ifdef RTS_TEST_API
+	playersCRC = xferCRC->getCRC();
+#endif
 	if (isInGameLogicUpdate())
 	{
 		CRCGEN_LOG(("CRC after PlayerList for frame %d is 0x%8.8X", m_frame, xferCRC->getCRC()));
@@ -4375,6 +4428,14 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 	xferCRC->close();
 
 	UnsignedInt theCRC = xferCRC->getCRC();
+#ifdef RTS_TEST_API
+	if (printParts)
+	{
+		printf("[CRCParts] f=%u objects=%08X seed=%08X partition=%08X players=%08X ai=%08X count=%u\n", m_frame, objectsCRC, seed,
+			partitionCRC, playersCRC, theCRC, getObjectCount());
+		fflush(stdout);
+	}
+#endif
 
 	delete xferCRC;
 	xferCRC = nullptr;

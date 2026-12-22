@@ -75,6 +75,19 @@ void DebugString(char const *, ...){};
 static char ExceptionText [65536];
 
 bool SymbolsAvailable = false;
+#if defined(_M_X64)
+// The registers of the 64-bit context. Values print with their low 32 bits; the minidump has the full state.
+#define Eax Rax
+#define Ebx Rbx
+#define Ecx Rcx
+#define Edx Rdx
+#define Esi Rsi
+#define Edi Rdi
+#define Eip Rip
+#define Esp Rsp
+#define Ebp Rbp
+#endif
+
 HINSTANCE ImageHelp = (HINSTANCE) -1;
 
 void (*AppCallback)() = nullptr;
@@ -540,6 +553,7 @@ void Dump_Exception_Info(EXCEPTION_POINTERS *e_info)
 	/*
 	** Now the FP registers.
 	*/
+#if defined(_M_IX86) || defined(__i386__)
 	Add_Txt("\r\nFloating point status\r\n");
 	sprintf(scrap, "     Control word: %08x\r\n", context->FloatSave.ControlWord);
 	Add_Txt(scrap);
@@ -580,6 +594,7 @@ void Dump_Exception_Info(EXCEPTION_POINTERS *e_info)
 		Add_Txt(scrap);
 	}
 
+#endif
 	/*
 	** Dump the bytes at EIP. This will make it easier to match the crash address with later versions of the game.
 	*/
@@ -1000,6 +1015,10 @@ bool Lookup_Symbol(void *code_ptr, char *symbol, int &displacement)
 // A null context means the current context is used.
 int Stack_Walk(unsigned long *return_addresses, int num_addresses, CONTEXT *context)
 {
+#if !(defined(_M_IX86) || defined(__i386__))
+	// The result holds 32-bit addresses. Use the minidump on other architectures.
+	return(0);
+#else
 	static HINSTANCE _imagehelp = (HINSTANCE) -1;
 
 	/*
@@ -1083,6 +1102,7 @@ here:
 	}
 
 	return(pointer_index);
+#endif
 }
 
 

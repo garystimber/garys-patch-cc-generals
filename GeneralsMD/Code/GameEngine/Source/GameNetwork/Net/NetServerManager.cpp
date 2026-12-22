@@ -22,6 +22,7 @@
 
 #include "GameNetwork/Net/NetDumpDir.h"
 #include "GameNetwork/Net/NetServerManager.h"
+#include "WWLib/jobpool.h"
 #include "GameNetwork/Net/NetClient.h"
 #ifdef RTS_TEST_API
 #include "GameNetwork/Net/TestApi.h"
@@ -36,6 +37,7 @@
 #include "Common/ObjectStatusTypes.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/Recorder.h"
 #include "Common/ScoreKeeper.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Upgrade.h"
@@ -458,6 +460,81 @@ void NetServerManager::poll()
 			m->Release();
 		}
 	}
+	pumpReplays();
+}
+
+std::string NetServerManager::slotPlayerName(int slotIndex) const
+{
+	for (const SlotStateInfo& s : m_slots)
+		if (s.slotIndex == slotIndex && !s.spectator)
+			return s.playerName;
+	return std::string();
+}
+
+std::shared_ptr<const std::vector<uint8_t>> NetServerManager::captureReplay()
+{
+	auto bytes = std::make_shared<std::vector<uint8_t>>();
+	if (!TheRecorder || !TheRecorder->captureRecording(*bytes) || bytes->size() > MAX_REPLAY_BYTES)
+		return nullptr;
+	return bytes;
+}
+
+void NetServerManager::handleReplayRequest(HSteamNetConnection hConn)
+{
+	auto it = m_connToSlotIdx.find(hConn);
+	if (!m_matchStarted || it == m_connToSlotIdx.end() || it->second < 0 || it->second >= static_cast<int>(m_slots.size()))
+		return;
+	SlotStateInfo& slot = m_slots[it->second];
+	// The replay holds everybody's orders, so it is for players on their way out, not something to poll during a match.
+	const double now = getMonotonicSec();
+	if (slot.replay || now - slot.lastReplayRequestSec < 30.0)
+		return;
+	slot.lastReplayRequestSec = now;
+	slot.replay = m_matchEnded ? m_finalReplay : captureReplay();
+	slot.replayOffset = 0;
+	std::printf("[NetServer] Replay requested by slot=%d: %u bytes\n", slot.slotIndex,
+		static_cast<unsigned>(slot.replay ? slot.replay->size() : 0u));
+	std::fflush(stdout);
+}
+
+// Feed the replay in small pieces and keep little of it queued, so a long one never fills the connection's send buffer.
+void NetServerManager::pumpReplays()
+{
+	static constexpr int MAX_QUEUED_BYTES = 64 * 1024;
+	for (SlotStateInfo& slot : m_slots)
+	{
+		if (!slot.replay)
+			continue;
+		if (!slot.connected || slot.conn == k_HSteamNetConnection_Invalid)
+		{
+			slot.replay.reset();
+			continue;
+		}
+		SteamNetConnectionRealTimeStatus_t st;
+		if (m_sockets->GetConnectionRealTimeStatus(slot.conn, &st, 0, nullptr) != k_EResultOK)
+			continue;
+		int queued = st.m_cbPendingReliable + st.m_cbSentUnackedReliable;
+		const std::vector<uint8_t>& all = *slot.replay;
+		while (queued < MAX_QUEUED_BYTES && slot.replayOffset < all.size())
+		{
+			ReplayChunk c;
+			c.totalBytes = static_cast<uint32_t>(all.size());
+			c.offset = static_cast<uint32_t>(slot.replayOffset);
+			const size_t n = std::min(MAX_REPLAY_CHUNK_BYTES, all.size() - slot.replayOffset);
+			c.bytes.assign(all.begin() + slot.replayOffset, all.begin() + slot.replayOffset + n);
+			std::vector<uint8_t> frame;
+			if (!encodeReplayChunk(c, frame) || !sendFrame(slot.conn, LANE_CONTROL, frame, true))
+				break; // send buffer full: try again on the next poll
+			slot.replayOffset += n;
+			queued += static_cast<int>(frame.size());
+		}
+		if (slot.replayOffset >= all.size())
+		{
+			std::printf("[NetServer] Replay sent to slot=%d (%u bytes)\n", slot.slotIndex, static_cast<unsigned>(all.size()));
+			std::fflush(stdout);
+			slot.replay.reset();
+		}
+	}
 }
 
 void NetServerManager::handleIncomingMessage(HSteamNetConnection hConn, const uint8_t* data, size_t size)
@@ -484,6 +561,10 @@ void NetServerManager::handleIncomingMessage(HSteamNetConnection hConn, const ui
 
 	case WireMsgType::SnapshotAck:
 		handleSnapshotAck(hConn, fv.payload, fv.length);
+		break;
+
+	case WireMsgType::ReplayRequest:
+		handleReplayRequest(hConn);
 		break;
 
 	case WireMsgType::PauseRequest:
@@ -1025,6 +1106,11 @@ void NetServerManager::sendMatchResultTo(SlotStateInfo& slot)
 	}
 	if (encodeMatchResult(mr, frame))
 		sendFrame(slot.conn, LANE_CONTROL, frame, true);
+	if (m_matchEnded)
+	{
+		slot.replay = m_finalReplay; // sent piece by piece from poll()
+		slot.replayOffset = 0;
+	}
 }
 
 void NetServerManager::checkMatchOutcome(uint32_t serverFrame)
@@ -1082,6 +1168,7 @@ void NetServerManager::checkMatchOutcome(uint32_t serverFrame)
 	m_matchEnded = true;
 	m_matchEndSec = getMonotonicSec();
 	m_matchEndFrame = serverFrame;
+	m_finalReplay = captureReplay();
 	m_matchWinners.clear();
 	for (const SlotStateInfo* s : alive)
 	{
@@ -1233,6 +1320,11 @@ void NetServerManager::dispatchValidatedCmd(int playerIndex, const UserCmd& cmd)
 		}
 	}
 
+	// TheSuperHackers @feature QA 2026-12-22 The server refuses illegal building sites, and the replay has to refuse the
+	// same ones. The recorder stores arguments only, so mark the order with one extra argument.
+	if (gm->placementSequence() != 0)
+		gm->appendIntegerArgument(1);
+
 	TheCommandList->appendMessage(gm);
 }
 
@@ -1381,7 +1473,9 @@ void NetServerManager::onMatchStart(uint32_t seed, const std::string& mapName, u
 		slot.pausesUsed = 0;
 		slot.defeated = false;
 		slot.outcome = MatchOutcome::None;
+		slot.replay.reset();
 	}
+	m_finalReplay.reset();
 	m_pausePhase = PausePhase::Running;
 	m_pauseBySlotIdx = -1;
 	m_matchEnded = false;
@@ -1821,7 +1915,8 @@ void NetServerManager::buildClientView(
 				extractSingleObject(obj, extractedCache[i]);
 				extractedFlags[i] = 1u;
 			}
-			NetObjectState st = extractedCache[i];
+			outClientObjects.push_back(extractedCache[i]);
+			NetObjectState& st = outClientObjects.back();
 			st.isGhost = false;
 			if (ownedByViewer)
 			{
@@ -1840,7 +1935,7 @@ void NetServerManager::buildClientView(
 				st.visionSpied = false;
 				st.overridableActive = false;
 			}
-			outClientObjects.push_back(st);
+
 
 			if (ownedByViewer)
 			{
@@ -2472,9 +2567,23 @@ void NetServerManager::sendSnapshots(uint32_t serverFrame, bool onlyWithoutBasel
 		m_scopeDumped = true;
 	}
 
+	// TheSuperHackers @performance 2026-12-22 Three steps: read the game state for every client, encode all snapshots on
+	// the job pool, then send. Encoding only reads the client's own view and its acked baseline.
+	struct PendingSnapshot
+	{
+		SlotStateInfo* slot = nullptr;
+		std::vector<NetObjectState> objects;
+		NetPlayerState playerState;
+		const SnapshotRingEntry* baseline = nullptr;
+		uint32_t serverFrame = 0u;
+		bool hasHash = false;
+		bool payloadOk = false;
+		bool frameOk = false;
+		std::vector<uint8_t> payload;
+		std::vector<uint8_t> frame;
+	};
+	std::vector<PendingSnapshot> pending;
 	std::vector<NetObjectState> clientObjects;
-	std::vector<uint8_t> payload;
-	std::vector<uint8_t> frame;
 
 	for (SlotStateInfo& slot : m_slots)
 	{
@@ -2549,27 +2658,52 @@ void NetServerManager::sendSnapshots(uint32_t serverFrame, bool onlyWithoutBasel
 			continue;
 		}
 
-		const uint32_t baselineFrame = isFull ? 0u : baseline->frame;
-
 		++slot.snap.snapshotsSent;
-		const bool hasHash = ((slot.snap.snapshotsSent % 15u) == 0u);
-		const uint32_t stateHash = hasHash ? computeSnapshotStateHash(clientObjects, playerState) : 0u;
 
-		if (!encodeSnapshotPayload(
-			serverFrame,
-			baselineFrame,
-			hasHash,
-			stateHash,
-			clientObjects,
-			playerState,
-			isFull ? nullptr : &baseline->objects,
-			isFull ? nullptr : &baseline->playerState,
-			payload))
+		pending.emplace_back();
+		PendingSnapshot& snap = pending.back();
+		snap.slot = &slot;
+		snap.objects.swap(clientObjects);
+		snap.playerState = std::move(playerState);
+		snap.baseline = baseline;
+		snap.serverFrame = serverFrame;
+		snap.hasHash = ((slot.snap.snapshotsSent % 15u) == 0u);
+	}
+
+	JobPool::Parallel_For(static_cast<int>(pending.size()), 1, [](void* context, int begin, int end)
+	{
+		auto& snaps = *static_cast<std::vector<PendingSnapshot>*>(context);
+		for (int i = begin; i < end; ++i)
 		{
-			continue;
+			PendingSnapshot& snap = snaps[i];
+			const uint32_t stateHash = snap.hasHash ? computeSnapshotStateHash(snap.objects, snap.playerState) : 0u;
+			snap.payloadOk = encodeSnapshotPayload(
+				snap.serverFrame,
+				snap.baseline ? snap.baseline->frame : 0u,
+				snap.hasHash,
+				stateHash,
+				snap.objects,
+				snap.playerState,
+				snap.baseline ? &snap.baseline->objects : nullptr,
+				snap.baseline ? &snap.baseline->playerState : nullptr,
+				snap.payload);
+			snap.frameOk = snap.payloadOk && encodeFrame(WireMsgType::Snapshot, snap.payload, snap.frame);
 		}
+	}, &pending);
 
-		if (!encodeFrame(WireMsgType::Snapshot, payload, frame))
+	for (PendingSnapshot& snap : pending)
+	{
+		if (!snap.payloadOk)
+			continue;
+
+		SlotStateInfo& slot = *snap.slot;
+		const std::vector<uint8_t>& payload = snap.payload;
+		const std::vector<uint8_t>& frame = snap.frame;
+		const size_t objectCount = snap.objects.size();
+		const bool isFull = (snap.baseline == nullptr);
+		const uint32_t baselineFrame = isFull ? 0u : snap.baseline->frame;
+
+		if (!snap.frameOk)
 		{
 			std::printf("[NetServer] ERROR: snapshot frame=%u player=%d payload=%u B exceeds MAX_SNAPSHOT_PAYLOAD_BYTES (%u B)\n",
 				static_cast<unsigned>(serverFrame),
@@ -2587,7 +2721,7 @@ void NetServerManager::sendSnapshots(uint32_t serverFrame, bool onlyWithoutBasel
 				slot.playerIndex,
 				static_cast<unsigned>(frame.size()),
 				isFull ? 1 : 0,
-				static_cast<unsigned>(clientObjects.size()));
+				static_cast<unsigned>(objectCount));
 			std::fflush(stdout);
 		}
 
@@ -2599,8 +2733,8 @@ void NetServerManager::sendSnapshots(uint32_t serverFrame, bool onlyWithoutBasel
 		SnapshotRingEntry& dst = slot.snap.ring[slot.snap.ringHead];
 		dst.frame = serverFrame;
 		dst.valid = true;
-		dst.objects = clientObjects;
-		dst.playerState = std::move(playerState);
+		dst.objects.swap(snap.objects);
+		dst.playerState = std::move(snap.playerState);
 		slot.snap.ringHead = (slot.snap.ringHead + 1u) % SNAPSHOT_RING_SIZE;
 
 		// Update totals and 300-frame window stats.
@@ -2626,7 +2760,7 @@ void NetServerManager::sendSnapshots(uint32_t serverFrame, bool onlyWithoutBasel
 				static_cast<unsigned>(serverFrame),
 				slot.playerIndex,
 				static_cast<unsigned>(frame.size()),
-				static_cast<unsigned>(clientObjects.size()),
+				static_cast<unsigned>(objectCount),
 				static_cast<unsigned>(worldObjs.size()),
 				static_cast<unsigned>(slot.snap.ghosts.size()));
 			std::fflush(stdout);
@@ -2638,7 +2772,7 @@ void NetServerManager::sendSnapshots(uint32_t serverFrame, bool onlyWithoutBasel
 				slot.playerIndex,
 				static_cast<unsigned>(baselineFrame),
 				static_cast<unsigned>(frame.size()),
-				static_cast<unsigned>(clientObjects.size()),
+				static_cast<unsigned>(objectCount),
 				static_cast<unsigned>(worldObjs.size()),
 				static_cast<unsigned>(slot.snap.ghosts.size()));
 			std::fflush(stdout);
@@ -2650,7 +2784,7 @@ void NetServerManager::sendSnapshots(uint32_t serverFrame, bool onlyWithoutBasel
 				slot.playerIndex,
 				static_cast<unsigned>(slot.snap.newestAckedFrame),
 				static_cast<unsigned>(frame.size()),
-				static_cast<unsigned>(clientObjects.size()),
+				static_cast<unsigned>(objectCount),
 				static_cast<unsigned>(worldObjs.size()),
 				static_cast<unsigned>(slot.snap.ghosts.size()));
 			std::fflush(stdout);

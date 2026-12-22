@@ -1857,6 +1857,19 @@ void createGlobalData()
 		TheWritableGlobalData = NEW GlobalData;
 }
 
+#if defined(RTS_HAS_NETCODE) && defined(RTS_TEST_API)
+// -loadreplay is parsed later than the startup arguments, so look at the raw command line.
+static Bool isLoadReplayRequested()
+{
+	for (Int i = 1; i < __argc; ++i)
+	{
+		if (__argv[i] != nullptr && stricmp(__argv[i], "-loadreplay") == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+#endif
+
 void CommandLine::parseCommandLineForStartup()
 {
 	// We need the GlobalData initialized before parsing the command line.
@@ -1875,7 +1888,7 @@ void CommandLine::parseCommandLineForStartup()
 	{
 		const Bool modeOk = !TheGlobalData->m_connectAddr.isEmpty() ||
 			TheGlobalData->m_dedicated ||
-			TheGlobalData->m_headless;
+			TheGlobalData->m_headless || isLoadReplayRequested();
 		if (!modeOk)
 		{
 			fprintf(stderr, "[TestApi] ERROR: -testApi is only allowed together with -connect, -dedicated, or -headless.\n");

@@ -32,6 +32,9 @@
 #include <windows.h>
 #include "Utility/stringex.h"
 #include <imagehlp.h>
+#ifdef StackWalk
+#undef StackWalk // 64-bit headers map it to StackWalk64, which would rename our member function
+#endif
 
 // Definitions to allow run-time linking to the dbghelp.dll functions.
 
@@ -341,6 +344,10 @@ int DebugStackwalk::StackWalk(Signature &sig, struct _CONTEXT *ctx)
 
   sig.m_numAddr=0;
 
+#if !(defined(_M_IX86) || defined(__i386__))
+  // The signature holds 32-bit addresses. Use the minidump on other architectures.
+  return 0;
+#else
   // bail out if no stack walk available
   if (!gDbg._StackWalk)
     return 0;
@@ -402,4 +409,5 @@ int DebugStackwalk::StackWalk(Signature &sig, struct _CONTEXT *ctx)
   }
 
 	return sig.m_numAddr;
+#endif
 }

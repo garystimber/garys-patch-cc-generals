@@ -59,6 +59,8 @@
 #include "camera.h"
 #include "stripoptimizer.h"
 #include "meshgeometry.h"
+#include "WWLib/jobpool.h"
+#include <vector>
 
 /*
 ** Global Instance of the DX8MeshRender
@@ -67,8 +69,80 @@ DX8MeshRendererClass TheDX8MeshRenderer;
 bool DX8TextureCategoryClass::m_gForceMultiply = false; // Forces opaque materials to use the multiply blend - pseudo transparent effect.  jba.
 // ----------------------------------------------------------------------------
 
+// TheSuperHackers @performance 2026-12-22 Skinning is split over the job pool. Every mesh writes only its own range of
+// the locked vertex buffer and its own range of the temporary buffers.
+struct SkinJob
+{
+	MeshClass * mesh;
+	const Vector2 * uv0;
+	const Vector2 * uv1;
+	const unsigned * diffuse;
+	int vertexOffset;
+	int vertexCount;
+};
+struct SkinJobContext
+{
+	const SkinJob * jobs;
+	VertexFormatXYZNDUV2 * destVerts;
+	Vector3 * tempVerts;
+	Vector3 * tempNormals;
+};
+static const int SKIN_JOB_MIN_VERTICES = 4096;	// below this a thread wake-up costs more than it saves
+static std::vector<SkinJob>						_SkinJobs;
 static DynamicVectorClass<Vector3>				_TempVertexBuffer;
 static DynamicVectorClass<Vector3>				_TempNormalBuffer;
+
+static void Skin_Meshes(void * context, int begin, int end)
+{
+	const SkinJobContext & ctx = *static_cast<const SkinJobContext *>(context);
+	for (int j=begin;j<end;++j) {
+		const SkinJob & job = ctx.jobs[j];
+		Vector3 * loc=ctx.tempVerts+job.vertexOffset;
+		Vector3 * norm=ctx.tempNormals+job.vertexOffset;
+		const Vector2 * uv0=job.uv0;
+		const Vector2 * uv1=job.uv1;
+		const unsigned * diffuse=job.diffuse;
+		VertexFormatXYZNDUV2 * verts=ctx.destVerts+job.vertexOffset;
+
+		job.mesh->Get_Deformed_Vertices(loc,norm);
+
+		for (int v=0;v<job.vertexCount;++v) {
+			verts[v].x=(*loc)[0];
+			verts[v].y=(*loc)[1];
+			verts[v].z=(*loc)[2];
+			verts[v].nx=(*norm)[0];
+			verts[v].ny=(*norm)[1];
+			verts[v].nz=(*norm)[2];
+			if (diffuse) {
+				verts[v].diffuse=*diffuse++;
+			}
+			else {
+				verts[v].diffuse=0;
+			}
+			if (uv0) {
+				verts[v].u1=(*uv0)[0];
+				verts[v].v1=(*uv0)[1];
+				uv0++;
+			}
+			else {
+				verts[v].u1=0.0f;
+				verts[v].v1=0.0f;
+			}
+			if (uv1) {
+				verts[v].u2=(*uv1)[0];
+				verts[v].v2=(*uv1)[1];
+				uv1++;
+			}
+			else {
+				verts[v].u2=0.0f;
+				verts[v].v2=0.0f;
+			}
+
+			loc++;
+			norm++;
+		}
+	}
+}
 
 static MultiListClass<MeshModelClass>			_RegisteredMeshList;
 static TextureCategoryList							texture_category_delete_list;
@@ -1318,6 +1392,7 @@ void DX8SkinFVFCategoryContainer::Render()
 		{	DynamicVBAccessClass::WriteLockClass l(&vb);
 			VertexFormatXYZNDUV2 * dest_verts = l.Get_Formatted_Vertex_Array();
 			unsigned vertex_offset=0;
+			int job_count=0;
 			remainingMesh = nullptr;
 
 			while (mesh != nullptr) {
@@ -1341,60 +1416,35 @@ void DX8SkinFVFCategoryContainer::Render()
 		WWASSERT((vertex_offset+mesh_vertex_count)<=VisibleVertexCount);
 			DX8_RECORD_SKIN_RENDER(mesh->Get_Num_Polys(),mesh_vertex_count);
 
-				if (_TempVertexBuffer.Length() < mesh_vertex_count) _TempVertexBuffer.Resize(mesh_vertex_count);
-				if (_TempNormalBuffer.Length() < mesh_vertex_count) _TempNormalBuffer.Resize(mesh_vertex_count);
-
-				Vector3* loc=&(_TempVertexBuffer[0]);
-				Vector3* norm=&(_TempNormalBuffer[0]);
-				const Vector2* uv0=mmc->Get_UV_Array_By_Index(0);
-				const Vector2* uv1=mmc->Get_UV_Array_By_Index(1);
-				const unsigned* diffuse=mmc->Get_Color_Array(0,false);
-
-				VertexFormatXYZNDUV2* verts=dest_verts+vertex_offset;
-
-				mesh->Get_Deformed_Vertices(loc,norm);
-
-				for (int v=0;v<mesh_vertex_count;++v) {
-					verts[v].x=(*loc)[0];
-					verts[v].y=(*loc)[1];
-					verts[v].z=(*loc)[2];
-					verts[v].nx=(*norm)[0];
-					verts[v].ny=(*norm)[1];
-					verts[v].nz=(*norm)[2];
-					if (diffuse) {
-						verts[v].diffuse=*diffuse++;
-					}
-					else {
-						verts[v].diffuse=0;
-					}
-					if (uv0) {
-						verts[v].u1=(*uv0)[0];
-						verts[v].v1=(*uv0)[1];
-						uv0++;
-					}
-					else {
-						verts[v].u1=0.0f;
-						verts[v].v1=0.0f;
-					}
-					if (uv1) {
-						verts[v].u2=(*uv1)[0];
-						verts[v].v2=(*uv1)[1];
-						uv1++;
-					}
-					else {
-						verts[v].u2=0.0f;
-						verts[v].v2=0.0f;
-					}
-
-					loc++;
-					norm++;
-				}
+				if ((int)_SkinJobs.size() <= job_count) _SkinJobs.resize(job_count*2+64);
+				SkinJob & job=_SkinJobs[job_count++];
+				job.mesh=mesh;
+				job.uv0=mmc->Get_UV_Array_By_Index(0);
+				job.uv1=mmc->Get_UV_Array_By_Index(1);
+				job.diffuse=mmc->Get_Color_Array(0,false);
+				job.vertexOffset=vertex_offset;
+				job.vertexCount=mesh_vertex_count;
 
 				mesh->Set_Base_Vertex_Offset(vertex_offset);
 				vertex_offset+=mesh_vertex_count;
 				renderedVertexCount += mesh_vertex_count;
 
 				mesh = mesh->Peek_Next_Visible_Skin();
+			}
+
+			if (job_count > 0) {
+				if (_TempVertexBuffer.Length() < (int)vertex_offset) _TempVertexBuffer.Resize(vertex_offset);
+				if (_TempNormalBuffer.Length() < (int)vertex_offset) _TempNormalBuffer.Resize(vertex_offset);
+
+				SkinJobContext context;
+				context.jobs=&_SkinJobs[0];
+				context.destVerts=dest_verts;
+				context.tempVerts=&_TempVertexBuffer[0];
+				context.tempNormals=&_TempNormalBuffer[0];
+				if ((int)vertex_offset >= SKIN_JOB_MIN_VERTICES)
+					JobPool::Parallel_For(job_count, job_count/(JobPool::Get_Thread_Count()*4)+1, Skin_Meshes, &context);
+				else
+					Skin_Meshes(&context, 0, job_count);
 			}
 		}
 
@@ -2001,6 +2051,7 @@ void DX8MeshRendererClass::Shutdown()
 	Clear_Pending_Delete_Lists();
 	_TempVertexBuffer.Clear();	//free memory
 	_TempNormalBuffer.Clear();
+	_SkinJobs.clear();
 }
 
 // ----------------------------------------------------------------------------
