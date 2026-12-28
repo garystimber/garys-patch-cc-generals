@@ -384,19 +384,28 @@ void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, cons
 			maxChanged = true;
 			body->setMaxHealth(targetMax, SAME_CURRENTHEALTH);
 		}
+		const bool deferDamage = rec.hasDisplayedSample && !state.isGhost && !rec.hiddenByContainer && !hadUnderConstStatus && !wantUnderConstStatus;
 		const BodyDamageType oldDamageState = isNew ? BODY_PRISTINE : body->getDamageState();
 		const Real targetHp = dequantizeHealth(state.health);
 		const Real delta = targetHp - body->getHealth();
 		if (std::fabs(delta) > 0.5f)
 		{
+			s_deferDamageVisuals = deferDamage;
 			body->internalChangeHealth(delta);
+			s_deferDamageVisuals = false;
 			if (delta > 0.0f && !isNew && !maxChanged && !wantUnderConstStatus)
 				body->mirrorHealingFromNet();
 		}
 		// TheSuperHackers @bugfix QA 2026-12-20 Damage-state particles (TransitionDamageFX smoke/sparks) only start from
 		// attemptDamage, which never runs on the client.
 		const BodyDamageType newDamageState = body->getDamageState();
-		if (newDamageState != oldDamageState && !obj->isEffectivelyDead() &&
+		if (newDamageState != oldDamageState && deferDamage)
+		{
+			if (!rec.damagePending) rec.damageFrom = static_cast<uint8_t>(oldDamageState);
+			rec.damagePending = true;
+			rec.damageTick = m_applyTick;
+		}
+		else if (newDamageState != oldDamageState && !obj->isEffectivelyDead() &&
 			(!wantUnderConstStatus || newDamageState < oldDamageState))
 		{
 			for (BehaviorModule** m = obj->getBehaviorModules(); m && *m; ++m)
@@ -690,6 +699,93 @@ void ClientSnapshotApplier::applyPresentationCommandSets(Player* localPlayer)
 	}
 }
 
+static const ModelConditionFlagType s_usingFlags[3] = { MODELCONDITION_USING_WEAPON_A, MODELCONDITION_USING_WEAPON_B, MODELCONDITION_USING_WEAPON_C };
+static const ModelConditionFlagType s_shotFlags[3][4] =
+{
+	{ MODELCONDITION_FIRING_A, MODELCONDITION_BETWEEN_FIRING_SHOTS_A, MODELCONDITION_RELOADING_A, MODELCONDITION_PREATTACK_A },
+	{ MODELCONDITION_FIRING_B, MODELCONDITION_BETWEEN_FIRING_SHOTS_B, MODELCONDITION_RELOADING_B, MODELCONDITION_PREATTACK_B },
+	{ MODELCONDITION_FIRING_C, MODELCONDITION_BETWEEN_FIRING_SHOTS_C, MODELCONDITION_RELOADING_C, MODELCONDITION_PREATTACK_C },
+};
+
+void ClientSnapshotApplier::showShot(uint32_t id, int slot, unsigned barrel, uint32_t tick, bool emptiesClip)
+{
+	m_shotsMarked = true;
+	const auto it = m_proxies.find(id);
+	if (it == m_proxies.end() || slot < 0 || slot >= 3 || m_renderFrame < 0) return;
+	ProxyRecord& rec = it->second;
+	if (rec.isGhost || rec.hiddenByContainer || !rec.hasDisplayedSample || m_renderFrame > tick + 6.0) return;
+	Object* obj = TheGameLogic->findObjectByID(static_cast<ObjectID>(id));
+	Drawable* draw = obj ? obj->getDrawable() : nullptr;
+	if (!draw) return;
+	rec.flashes.shot(slot, barrel);
+	rec.shotSlot = slot;
+	rec.shotTick = static_cast<uint32_t>(m_renderFrame);
+	rec.shotServerTick = tick;
+	rec.shotReloads = emptiesClip;
+	ModelConditionFlags flags = draw->getModelConditionFlags();
+	for (const auto& other : s_shotFlags)
+		for (ModelConditionFlagType bit : other) flags.set(bit, 0);
+	for (ModelConditionFlagType bit : s_usingFlags) flags.set(bit, 0);
+	flags.set(s_usingFlags[slot]);
+	flags.set(s_shotFlags[slot][0]);
+	if (draw->getModelConditionFlags() != flags)
+		draw->replaceModelConditionFlags(flags, FALSE);
+}
+
+void ClientSnapshotApplier::setAnimTime(uint32_t id, uint32_t tick, uint32_t packed)
+{
+	const auto it = m_proxies.find(id);
+	if (it == m_proxies.end() || it->second.isGhost) return;
+	it->second.animTime = packed;
+	it->second.animTimeTick = tick;
+	it->second.animTimeApplied = false;
+	// The model state it belongs to is on screen already, or comes with the next snapshot sample.
+	if (it->second.hasDisplayedSample && it->second.displayedSample >= tick)
+		if (Object* obj = TheGameLogic->findObjectByID(static_cast<ObjectID>(id)))
+			applyAnimTime(obj->getDrawable(), it->second);
+}
+
+void ClientSnapshotApplier::applyAnimTime(Drawable* draw, ProxyRecord& rec)
+{
+	const uint32_t frames = rec.animTime & 0x00FFFFFFu;
+	const AnimTimeKind kind = static_cast<AnimTimeKind>((rec.animTime >> 24) & 0x7Fu);
+	// A snapshot stamped with the tick of the event can still hold the state before it: keep the time for the next one too.
+	if (rec.displayedSample >= rec.animTimeTick + 2u) rec.animTime = 0;
+	rec.animTimeApplied = true;
+	if (!draw) return;
+	switch (kind)
+	{
+	case AnimTimeKind::LOOP: if (frames) draw->setAnimationLoopDuration(frames); break;
+	case AnimTimeKind::COMPLETE: if (frames) draw->setAnimationCompletionTime(frames); break;
+	case AnimTimeKind::FRAME: draw->setAnimationFrame(static_cast<int>(frames)); break;
+	}
+}
+
+bool ClientSnapshotApplier::s_deferDamageVisuals = false;
+
+void ClientSnapshotApplier::showDamageState(Object* obj, Drawable* draw, ProxyRecord& rec, uint32_t tick)
+{
+	BodyModuleInterface* body = obj->getBodyModule();
+	if (!body) { rec.damagePending = false; return; }
+	const ModelConditionFlags shownFlags = draw->getModelConditionFlags();
+	const BodyDamageType now = body->getDamageState();
+	const BodyDamageType shown = shownFlags.test(MODELCONDITION_RUBBLE) ? BODY_RUBBLE
+		: shownFlags.test(MODELCONDITION_REALLY_DAMAGED) ? BODY_REALLYDAMAGED
+		: shownFlags.test(MODELCONDITION_DAMAGED) ? BODY_DAMAGED : BODY_PRISTINE;
+	// Some objects do not show their damage in the model flags: go by the tick for them.
+	if (shown != now && tick < rec.damageTick) return;
+	const BodyDamageType from = static_cast<BodyDamageType>(rec.damageFrom);
+	rec.damagePending = false;
+	if (from == now) return;
+	body->evaluateVisualCondition();
+	if (!obj->isEffectivelyDead())
+		for (BehaviorModule** m = obj->getBehaviorModules(); m && *m; ++m)
+			if (DamageModuleInterface* d = (*m)->getDamage())
+				d->mirrorBodyDamageStateFromNet(from, now);
+	if (draw->getModelConditionFlags() != shownFlags)
+		draw->replaceModelConditionFlags(shownFlags, FALSE);
+}
+
 void ClientSnapshotApplier::updatePresentationStates()
 {
 	static_assert(MODELCONDITION_COUNT <= 128, "Snapshot flag capacity exceeded");
@@ -698,7 +794,8 @@ void ClientSnapshotApplier::updatePresentationStates()
 		ProxyRecord& rec = entry.second;
 		if (rec.isGhost || rec.hiddenByContainer) continue;
 		const auto* sample = rec.track.stateAt(m_renderFrame);
-		if (!sample || (rec.hasDisplayedSample && rec.displayedSample == sample->frame)) continue;
+		const bool shotOver = rec.shotSlot >= 0 && static_cast<uint32_t>(m_renderFrame) > rec.shotTick;
+		if (!sample || (rec.hasDisplayedSample && rec.displayedSample == sample->frame && !shotOver)) continue;
 		Object* obj = TheGameLogic->findObjectByID(static_cast<ObjectID>(entry.first));
 		Drawable* draw = obj ? obj->getDrawable() : nullptr;
 		if (!draw) continue;
@@ -717,15 +814,66 @@ void ClientSnapshotApplier::updatePresentationStates()
 			const uint64_t word = bit < 64 ? sample->lo : sample->hi;
 			if (word & (1ull << (bit % 64))) flags.set(bit);
 		}
-		rec.track.visitChanges(rec.displayedSample, rec.hasDisplayedSample, m_renderFrame,
-			[&rec](const PresentationTrack::Sample& s) {
-				auto bit = [&s](int n) { return ((n<64 ? s.lo : s.hi) >> (n%64)) & 1u; };
-				rec.flashes.observe(unsigned(bit(MODELCONDITION_FIRING_A) |
-					(bit(MODELCONDITION_FIRING_B)<<1) | (bit(MODELCONDITION_FIRING_C)<<2)));
-			});
-		if (draw->getModelConditionFlags() != flags)
+		if (!m_shotsMarked)
+			rec.track.visitChanges(rec.displayedSample, rec.hasDisplayedSample, m_renderFrame,
+				[&rec](const PresentationTrack::Sample& s) {
+					auto bit = [&s](int n) { return ((n<64 ? s.lo : s.hi) >> (n%64)) & 1u; };
+					rec.flashes.observe(unsigned(bit(MODELCONDITION_FIRING_A) |
+						(bit(MODELCONDITION_FIRING_B)<<1) | (bit(MODELCONDITION_FIRING_C)<<2)));
+				});
+		if (rec.shotSlot >= 0)
+		{
+			const auto& shot = s_shotFlags[rec.shotSlot];
+			const auto clearShotFlags = [&flags]() {
+				for (const auto& other : s_shotFlags)
+					for (ModelConditionFlagType bit : other) flags.set(bit, 0);
+				for (ModelConditionFlagType bit : s_usingFlags) flags.set(bit, 0);
+			};
+			if (!shotOver)
+			{
+				clearShotFlags();
+				flags.set(s_usingFlags[rec.shotSlot]);
+				flags.set(shot[0]);
+			}
+			else if (sample->frame <= rec.shotServerTick || (sample->frame == rec.shotServerTick + 1u && flags.test(shot[0])))
+			{
+				// The shot took one tick, but its sample (stamped with its tick or the next one) is held for two, or the sample
+				// on screen is still the one before the shot. Show what really follows. A wrong state here restarts the
+				// attack animation (infantry seemed to stutter while fighting) or cuts it short.
+				const auto* next = rec.track.stateAfter(std::max<double>(m_renderFrame, rec.shotServerTick));
+				const auto nextHas = [next](ModelConditionFlagType bit) {
+					return (((bit < 64 ? next->lo : next->hi) >> (bit % 64)) & 1ull) != 0;
+				};
+				clearShotFlags();
+				if (next && !nextHas(s_shotFlags[0][0]) && !nextHas(s_shotFlags[1][0]) && !nextHas(s_shotFlags[2][0]))
+				{
+					for (const auto& other : s_shotFlags)
+						for (ModelConditionFlagType bit : other) if (nextHas(bit)) flags.set(bit);
+					for (ModelConditionFlagType bit : s_usingFlags) if (nextHas(bit)) flags.set(bit);
+				}
+				else
+				{
+					flags.set(s_usingFlags[rec.shotSlot]);
+					flags.set(rec.shotReloads ? shot[2] : shot[1]);
+				}
+			}
+			else
+				rec.shotSlot = -1;
+		}
+
+		const bool stateChanged = draw->getModelConditionFlags() != flags;
+		if (stateChanged)
 			draw->replaceModelConditionFlags(flags, FALSE);
+		if (rec.damagePending)
+			showDamageState(obj, draw, rec, sample->frame);
 		rec.displayedSample = sample->frame;
+		if (rec.animTime != 0 && sample->frame >= rec.animTimeTick)
+		{
+			if (stateChanged || !rec.animTimeApplied)
+				applyAnimTime(draw, rec);
+			else if (sample->frame >= rec.animTimeTick + 2u)
+				rec.animTime = 0;
+		}
 		rec.hasDisplayedSample = true;
 	}
 }
@@ -796,6 +944,7 @@ void ClientSnapshotApplier::applyIfNeeded(const NetClient& client)
 void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs, uint32_t tick, int viewer)
 {
 	std::unordered_set<uint32_t> seenIds;
+	m_applyTick = tick;
 	seenIds.reserve(objs.size() * 2u + 16u);
 	bool ownedUiDirty = false;
 

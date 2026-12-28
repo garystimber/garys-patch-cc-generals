@@ -227,6 +227,10 @@ struct ModelConditionInfo
 	mutable WeaponBarrelInfoVec				m_weaponBarrelInfoVec[WEAPONSLOT_COUNT];
 	mutable Bool											m_hasRecoilBonesOrMuzzleFlashes[WEAPONSLOT_COUNT];
 	mutable Byte											m_validStuff;
+#if defined(RTS_HAS_NETCODE)
+	mutable bool											m_logicSaw = false;	///< net client: the original has TURRETS_VALID for this state
+	mutable unsigned									m_logicSawSent = 0;	///< server: told the clients in this round (NetEventBus::modelStateRound)
+#endif
 
 	enum
 	{
@@ -345,6 +349,9 @@ class W3DModelDraw : public DrawModule, public ObjectDrawInterface
 public:
 
 	W3DModelDraw( Thing *thing, const ModuleData* moduleData );
+#if defined(RTS_HAS_NETCODE) && defined(RTS_TEST_API)
+	Bool qaAnimInfo(const char*& anim, Real& frame, Int& total, Int& mode) const; ///< QA Test API: animation playing now
+#endif
 	// virtual destructor prototype provided by memory pool declaration
 
   /// preloading assets
@@ -383,6 +390,9 @@ public:
 	virtual void setHidden(Bool h) override;
 	virtual void replaceModelConditionState(const ModelConditionFlags& c) override;
 	virtual void replaceIndicatorColor(Color color) override;
+#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
+	void sendLogicSaw(const ModelConditionInfo* state) const;
+#endif
 	virtual Bool handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse, const FXList* fxl, Real weaponSpeed, const Coord3D* victimPos, Real damageRadius) override;
 	virtual Int getBarrelCount(WeaponSlotType wslot) const override;
 	virtual void setSelectable(Bool selectable) override; // Change the selectability of the model.

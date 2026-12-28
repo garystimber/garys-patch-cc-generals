@@ -47,6 +47,9 @@
 #include "GameClient/FXList.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/ParticleSys.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 static const Real STRAIGHT_DOWN_SLOW_FACTOR = 0.5f;
 
@@ -265,7 +268,18 @@ void NeutronMissileUpdate::doLaunch()
 	FXList::doFXObj(getNeutronMissileUpdateModuleData()->m_ignitionFX, getObject());
 
 	if (m_exhaustSysTmpl != nullptr)
+	{
 		TheParticleSystemManager->createAttachedParticleSystemID(m_exhaustSysTmpl, getObject());
+#ifdef RTS_HAS_NETCODE
+		// TheSuperHackers @bugfix QA 2026-12-28 Client-only particles made by game logic: send them to the players.
+		if (Net::NetEventBus::isEnabled())
+		{
+			Coord3D noOffset;
+			noOffset.zero();
+			Net::NetEventBus::captureParticle(m_exhaustSysTmpl->getName().str(), &noOffset, static_cast<uint32_t>(getObject()->getID()), 0u);
+		}
+#endif
+	}
 
 	m_state = ATTACK;
 	m_stateTimestamp = TheGameLogic->getFrame();

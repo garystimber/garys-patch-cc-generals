@@ -27,6 +27,7 @@
 #include <unordered_map>
 #include <vector>
 
+class Drawable;
 class Object;
 
 namespace Net
@@ -63,6 +64,14 @@ public:
 	bool eventOrigin(uint32_t id, uint32_t tick, RenderPose& pose) const;
 	bool renderJoint(uint32_t id, int slot, float& yaw, float& pitch) const;
 	bool renderPose(uint32_t id, RenderPose& pose, RenderPose& rate) const;
+	// TheSuperHackers @bugfix QA 2026-12-28 The FIRING model state lasts one tick and snapshots come every second tick, so shots on
+	// the skipped ticks never played their firing animation. Every shot arrives as an event: show FIRING for one tick from it.
+	void showShot(uint32_t id, int slot, unsigned barrel, uint32_t tick, bool emptiesClip);
+	void setAnimTime(uint32_t id, uint32_t tick, uint32_t packed);
+	// TheSuperHackers @bugfix QA 2026-12-28 The body gets its health as soon as it arrives, the picture runs a few ticks behind.
+	// While true, ActiveBody leaves the damaged model, smoke and sparks to updatePresentationStates; otherwise the model
+	// flickers damaged - intact - damaged and restarts its animations (the gunner of a Technical stood on the wreck).
+	static bool damageVisualsDeferred() { return s_deferDamageVisuals; }
 
 	size_t proxyCount() const { return m_proxies.size(); }
 	size_t ghostCount() const;
@@ -88,6 +97,16 @@ private:
 		FlashPulses flashes;
 		uint32_t displayedSample = 0;
 		bool hasDisplayedSample = false;
+		int      shotSlot = -1;           // weapon slot shown as FIRING during render tick shotTick
+		uint32_t shotTick = 0;
+		uint32_t shotServerTick = 0;
+		bool     shotReloads = false;     // the clip is empty: RELOADING follows the shot, not BETWEEN_FIRING_SHOTS
+		uint32_t animTime = 0;            // pending setAnimTime value, 0 = none
+		uint32_t animTimeTick = 0;
+		bool animTimeApplied = false;
+		bool     damagePending = false;   // the body changed its damage state, the picture has not reached that tick yet
+		uint8_t  damageFrom = 0;          // BodyDamageType on screen
+		uint32_t damageTick = 0;
 		int      visionSpiedPlayer = -1;
 		int      idleWorkerPlayer = -1; // player list this proxy sits in for the idle-worker button
 		bool     wasUnderConstruction = false;
@@ -96,6 +115,10 @@ private:
 
 	Object* createProxy(const NetObjectState& state);
 	void updatePresentationStates();
+	static void applyAnimTime(Drawable* draw, ProxyRecord& rec);
+	static void showDamageState(Object* obj, Drawable* draw, ProxyRecord& rec, uint32_t tick);
+	static bool s_deferDamageVisuals;
+	bool m_shotsMarked = false; // the server marks the shots of the selected weapon (v0.1.17+); older ones: use the FIRING flags
 	void applyObjects(const std::vector<NetObjectState>& objs, uint32_t tick, int viewer);
 	void applyObjectState(Object* obj, ProxyRecord& rec, const NetObjectState& state, bool isNew, int viewer);
 	void applyPlayerState(const NetClient& client, const NetPlayerState& ps);
@@ -120,6 +143,7 @@ private:
 	unsigned m_fpsWindowFrames = 0;
 	float m_lastFps = 0;
 	double m_lastDelayTicks = 0;
+	uint32_t m_applyTick = 0; // tick of the snapshot being applied
 	uint64_t                                  m_lastAppliedSeq = 0;
 	mutable uint32_t                          m_nextLogFrame = 300;
 	bool                                      m_cameraPositioned = false;

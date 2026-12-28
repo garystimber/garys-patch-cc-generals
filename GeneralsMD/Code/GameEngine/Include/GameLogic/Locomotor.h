@@ -271,6 +271,9 @@ public:
 	LocomotorSurfaceTypeMask getLegalSurfaces() const { return m_template->m_surfaces; }
 
 	AsciiString getTemplateName() const { return m_template->m_name;}
+#ifdef RTS_HAS_NETCODE
+	Real getTemplateTurnRate() const { return m_template->m_maxTurnRate; }	///< rads/frame, before any setMaxTurnRate limit
+#endif
 	Real getMinSpeed() const;
 	Real getMinTurnSpeed() const;
 	Real getAccelPitchLimit() const { return m_template->m_accelPitchLimit;}	///< Maximum amount we will pitch up or down under acceleration (including recoil.)

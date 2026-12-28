@@ -21,9 +21,11 @@
 // TheSuperHackers @feature S3B-01 Dedicated server event capture bus (docs/STAGE3B_EVENTS.md §1-§2).
 
 #include "GameNetwork/Net/NetEventBus.h"
+#include <unordered_set>
 
 #include "Common/GlobalData.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/Object.h"
 
 #include <array>
 
@@ -41,6 +43,8 @@ struct AudienceOverride
 static bool                          g_enabled = false;
 static NetStringTable                g_stringTable;
 static std::vector<CapturedNetEvent> g_queue;
+static std::unordered_set<uint32_t> g_loops;
+static unsigned                      g_modelStateRound = 1u;
 static constexpr size_t              MAX_AUDIENCE_STACK = 16;
 static std::array<AudienceOverride, MAX_AUDIENCE_STACK> g_audienceStack{};
 static size_t                        g_audienceDepth = 0;
@@ -129,10 +133,12 @@ bool NetEventBus::isEnabled()
 
 void NetEventBus::reset()
 {
+	++g_modelStateRound;
 	g_enabled = false;
 	g_stringTable.clear();
 	g_queue.clear();
 	g_audienceDepth = 0;
+	g_loops.clear();
 }
 
 void NetEventBus::captureFX(const char* name, const Coord3D* pos, uint32_t objId, uint32_t secId)
@@ -147,9 +153,28 @@ void NetEventBus::captureWeaponFire(const char* weaponName, const Coord3D* targe
 	pushEvent(NetEventKind::WEAPON_FIRE, weaponName, targetPos, shooterId, packedInfo, NetEventAudience::POSITIONAL, 0);
 }
 
-void NetEventBus::captureAudio(const char* name, const Coord3D* pos, uint32_t objId, NetEventAudience defaultAudience, int defaultPlayer)
+void NetEventBus::captureAudio(const char* name, const Coord3D* pos, uint32_t objId, NetEventAudience defaultAudience, int defaultPlayer, uint32_t loopKey)
 {
-	pushEvent(NetEventKind::AUDIO, name, pos, objId, 0u, defaultAudience, defaultPlayer);
+	pushEvent(NetEventKind::AUDIO, name, pos, objId, loopKey, defaultAudience, defaultPlayer);
+}
+
+void NetEventBus::startLoop(uint32_t loopKey)
+{
+	if (isEnabled())
+		g_loops.insert(loopKey);
+}
+
+bool NetEventBus::stopLoop(uint32_t loopKey)
+{
+	if (g_loops.erase(loopKey) == 0u)
+		return false;
+	pushEvent(NetEventKind::FX, "AL-", nullptr, 0u, loopKey, NetEventAudience::GLOBAL, 0);
+	return true;
+}
+
+bool NetEventBus::isLoopActive(uint32_t loopKey)
+{
+	return g_loops.count(loopKey) > 0u;
 }
 
 void NetEventBus::captureEva(const char* name, NetEventAudience defaultAudience, int defaultPlayer)
@@ -174,19 +199,103 @@ void NetEventBus::captureFloatingText(const char* text, const Coord3D* pos, uint
 	pushEvent(NetEventKind::TEXT, text, pos, 0u, color != 0u ? color : 0xFFFFFFFFu, NetEventAudience::POSITIONAL, 0);
 }
 
-void NetEventBus::captureParticle(const char* templateName, const Coord3D* pos, uint32_t attachId, uint32_t lifetimeFrames, bool tracked)
+void NetEventBus::captureParticle(const char* templateName, const Coord3D* pos, uint32_t attachId, uint32_t lifetimeFrames, bool tracked, const Coord3D* worldPos)
 {
 	if (!g_enabled || templateName == nullptr || templateName[0] == '\0' || pos == nullptr)
 		return;
 	std::string name((tracked && attachId != 0u) ? "PS!" : "PS:");
 	name += templateName;
+	const size_t before = g_queue.size();
 	pushEvent(NetEventKind::FX, name.c_str(), pos, attachId, lifetimeFrames, NetEventAudience::POSITIONAL, 0);
+	// With attachId the position is an offset from the object: visibility needs the place in the world.
+	if (attachId != 0u && !worldPos && TheGameLogic)
+		if (const Object* obj = TheGameLogic->findObjectByID(static_cast<ObjectID>(attachId)))
+			worldPos = obj->getPosition();
+	if (worldPos && attachId != 0u && g_queue.size() > before)
+	{
+		g_queue.back().worldX = static_cast<float>(worldPos->x);
+		g_queue.back().worldY = static_cast<float>(worldPos->y);
+		g_queue.back().worldZ = static_cast<float>(worldPos->z);
+	}
 }
 
 void NetEventBus::captureParticleStop(uint32_t attachId)
 {
 	if (attachId != 0u)
 		pushEvent(NetEventKind::FX, "PS-", nullptr, attachId, 0u, NetEventAudience::POSITIONAL, 0);
+}
+
+void NetEventBus::captureAnimTime(uint32_t objId, AnimTimeKind kind, uint32_t frames)
+{
+	if (!g_enabled || objId == 0u)
+		return;
+	if (frames > 0x00FFFFFFu)
+		frames = 0x00FFFFFFu;
+	// Bit 31 keeps the value non-zero, so it is always sent.
+	pushEvent(NetEventKind::FX, "AT!", nullptr, objId, 0x80000000u | (static_cast<uint32_t>(kind) << 24) | frames, NetEventAudience::POSITIONAL, 0);
+}
+
+void NetEventBus::captureLaser(const char* templateName, const char* boneName, uint32_t key, uint32_t shooterId,
+	const Coord3D* start, const Coord3D* end, int growFrames, uint32_t lifeFrames)
+{
+	if (!g_enabled || !templateName || !templateName[0] || key == 0u || !start || !end)
+		return;
+	const bool highStart = start->z > LASER_HIGH_Z;
+	const bool highEnd = end->z > LASER_HIGH_Z;
+	// The beam from the sky has no object behind it, so the original draws it through the fog of war as well.
+	const NetEventAudience audience = (highStart || highEnd) ? NetEventAudience::GLOBAL : NetEventAudience::POSITIONAL;
+	if (shooterId == 0u)
+	{
+		Coord3D from = *start;
+		if (highStart)
+			from.z -= LASER_HIGH_Z;
+		pushEvent(NetEventKind::FX, highStart ? "LS^" : "LS!", &from, 0u, key, audience, 0);
+	}
+	std::string name(highEnd ? "LZ^" : "LZ!");
+	name += templateName;
+	name += '|';
+	name += boneName ? boneName : "";
+	name += '|' + std::to_string(growFrames) + '|' + std::to_string(lifeFrames);
+	Coord3D to = *end;
+	if (highEnd)
+		to.z -= LASER_HIGH_Z;
+	const size_t before = g_queue.size();
+	pushEvent(NetEventKind::FX, name.c_str(), &to, shooterId, key, audience, 0);
+	if (g_queue.size() > before)
+	{
+		// Who may see it is decided where the beam starts, not at its far end.
+		g_queue.back().worldX = static_cast<float>(start->x);
+		g_queue.back().worldY = static_cast<float>(start->y);
+		g_queue.back().worldZ = static_cast<float>(start->z);
+	}
+}
+
+void NetEventBus::captureLaserDecay(uint32_t key, uint32_t frames)
+{
+	pushEvent(NetEventKind::FX, "LD!", nullptr, frames, key, NetEventAudience::GLOBAL, 0);
+}
+
+void NetEventBus::captureLaserStop(uint32_t key)
+{
+	pushEvent(NetEventKind::FX, "LZ-", nullptr, 0u, key, NetEventAudience::GLOBAL, 0);
+}
+
+void NetEventBus::captureModelState(const char* templateName, int module, int state)
+{
+	if (!g_enabled || !templateName || !templateName[0])
+		return;
+	const std::string name = std::string("MS!") + templateName + '|' + std::to_string(module) + '|' + std::to_string(state);
+	pushEvent(NetEventKind::FX, name.c_str(), nullptr, 0u, 0u, NetEventAudience::GLOBAL, 0);
+}
+
+unsigned NetEventBus::modelStateRound()
+{
+	return g_modelStateRound;
+}
+
+void NetEventBus::nextModelStateRound()
+{
+	++g_modelStateRound;
 }
 
 void NetEventBus::drainEvents(std::vector<CapturedNetEvent>& outEvents)

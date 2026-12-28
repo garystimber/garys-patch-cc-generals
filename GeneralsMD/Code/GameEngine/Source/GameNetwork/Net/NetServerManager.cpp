@@ -755,6 +755,7 @@ void NetServerManager::handleHandshakeRequest(HSteamNetConnection hConn, const u
 
 	if (isReconnect)
 	{
+		NetEventBus::nextModelStateRound();
 		// Fresh client state: FULL snapshot next tick, sequence numbers restart at 1.
 		slot.snap.reset();
 		if (!observing) m_lastCmdSeqByPlayer.erase(slot.playerIndex);
@@ -2346,9 +2347,13 @@ void NetServerManager::filterAndSendEvents(
 			}
 			// A shot from a shooter the viewer cannot see stays hidden: its position is the target,
 			// which may well be in view. Projectile detonations keep the old cell test below.
-			if (cap.ev.kind == NetEventKind::WEAPON_FIRE &&
-				!unpackWeaponFire(cap.ev.hasSecondaryId ? cap.ev.secondaryId : 0u).detonation)
-				break;
+			// A bomb that destroys its own carrier is seen by whoever sees the place.
+			if (cap.ev.kind == NetEventKind::WEAPON_FIRE)
+			{
+				const WeaponFireInfo shot = unpackWeaponFire(cap.ev.hasSecondaryId ? cap.ev.secondaryId : 0u);
+				if (!shot.detonation && !(shot.atSelf && !TheGameLogic->findObjectByID(static_cast<ObjectID>(cap.ev.objectId))))
+					break;
+			}
 			// If tied to a live enemy stealthed+undetected object, never leak via position.
 			if (cap.ev.hasObjectId)
 			{

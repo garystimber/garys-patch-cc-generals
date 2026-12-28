@@ -749,6 +749,12 @@ private:
 
 #ifdef DIRTY_CONDITION_FLAGS
 	Bool m_isModelDirty;				///< if true, must call replaceModelConditionState() before drawing or accessing drawmodule info
+#ifdef RTS_HAS_NETCODE
+	UnsignedInt m_modelDirtyFrame = 0;	///< server: logic frame of the last model condition change
+public:
+	UnsignedInt getModelDirtyFrame() const { return m_modelDirtyFrame; }
+private:
+#endif
 #endif
 
 	//*******************************************

@@ -475,6 +475,14 @@ UpdateSleepTime LeafletDropBehavior::update()
 	  {
 		  sys->attachToObject(getObject());
 	  }
+#ifdef RTS_HAS_NETCODE
+	  if (tmp && Net::NetEventBus::isEnabled())
+	  {
+		  Coord3D noOffset;
+		  noOffset.zero();
+		  Net::NetEventBus::captureParticle(tmp->getName().str(), &noOffset, static_cast<uint32_t>(getObject()->getID()), 0u);
+	  }
+#endif
 
     m_fxFired = TRUE; // hey, at least we tried.
   }

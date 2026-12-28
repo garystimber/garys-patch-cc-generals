@@ -40,6 +40,9 @@ struct CapturedNetEvent
 	float worldZ = 0.0f;
 };
 
+// How game logic sets the length of the animation a unit is playing (Drawable::setAnimation*).
+enum class AnimTimeKind : uint32_t { LOOP = 0, COMPLETE = 1, FRAME = 2 };
+
 class NetEventBus
 {
 public:
@@ -51,7 +54,11 @@ public:
 	static void captureFX(const char* name, const Coord3D* pos, uint32_t objId, uint32_t secId);
 	// v16: one shot of a weapon; the client replays it on its own drawable (barrel bones, turret, muzzle flash, recoil, tracers).
 	static void captureWeaponFire(const char* weaponName, const Coord3D* targetPos, uint32_t shooterId, uint32_t packedInfo);
-	static void captureAudio(const char* name, const Coord3D* pos, uint32_t objId, NetEventAudience defaultAudience, int defaultPlayer);
+	static void captureAudio(const char* name, const Coord3D* pos, uint32_t objId, NetEventAudience defaultAudience, int defaultPlayer, uint32_t loopKey = 0u);
+	// Endless sounds: captureAudio with a loopKey (in secondaryId) starts one, stopLoop sends FX "AL-" and is false for other handles.
+	static void startLoop(uint32_t loopKey);
+	static bool stopLoop(uint32_t loopKey);
+	static bool isLoopActive(uint32_t loopKey);
 	static void captureEva(const char* name, NetEventAudience defaultAudience, int defaultPlayer);
 	static void captureRadar(const char* name, const Coord3D* pos, NetEventAudience defaultAudience, int defaultPlayer);
 	static void captureText(const char* text, NetEventAudience defaultAudience, int defaultPlayer);
@@ -62,9 +69,29 @@ public:
 	// sparks): an FX event named "PS:<template>". With attachId the position is the offset from that object;
 	// lifetimeFrames 0 keeps the template lifetime.
 	// tracked: the client remembers the system under attachId until captureParticleStop(attachId) ("PS!" prefix).
-	static void captureParticle(const char* templateName, const Coord3D* pos, uint32_t attachId, uint32_t lifetimeFrames, bool tracked = false);
+	static void captureParticle(const char* templateName, const Coord3D* pos, uint32_t attachId, uint32_t lifetimeFrames, bool tracked = false, const Coord3D* worldPos = nullptr);
 	static void captureParticleStop(uint32_t attachId);
 
+	// TheSuperHackers @bugfix QA 2026-12-28 Animation length set by game logic (pre-attack, hacking, unpacking, deploying): an FX event
+	// "AT!" with kind and frames in secondaryId. Clients played those animations at their natural speed.
+	static void captureAnimTime(uint32_t objId, AnimTimeKind kind, uint32_t frames);
+
+	// TheSuperHackers @bugfix QA 2026-12-28 Laser beams (laser weapons, targeting lasers, particle cannon). Their end points live in a
+	// client module the server never shares, so clients drew no beam at all. FX events: "LZ!<template>|<bone>|<grow>|<life>" with the
+	// end point, the shooter in objectId and the beam key in secondaryId; without a shooter "LS!" brings the start point first.
+	// "LD!" starts the decay (frames in objectId), "LZ-" removes a beam without a known lifetime (life 0).
+	// "^" instead of "!": the height is LASER_HIGH_Z more than sent (the particle cannon comes from above the position range).
+	static constexpr float LASER_HIGH_Z = 2000.0f;
+	static void captureLaser(const char* templateName, const char* boneName, uint32_t key, uint32_t shooterId, const Coord3D* start,
+		const Coord3D* end, int growFrames, uint32_t lifeFrames);
+	static void captureLaserDecay(uint32_t key, uint32_t frames);
+	static void captureLaserStop(uint32_t key);
+
+	// Model states the game logic has looked at, once each per round ("MS!<template>|<draw module>|<state>", see
+	// W3DModelDraw::sendLogicSaw). A new round starts with a match and when somebody joins a running one.
+	static void captureModelState(const char* templateName, int module, int state);
+	static unsigned modelStateRound();
+	static void nextModelStateRound();
 	static void drainEvents(std::vector<CapturedNetEvent>& outEvents);
 	static const NetStringTable& getStringTable();
 

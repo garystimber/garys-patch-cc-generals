@@ -43,6 +43,7 @@
 #include "Common/PerfTimer.h"
 #include "Common/RandomValue.h"
 #include "Common/ThingTemplate.h"
+#include "Common/ThingFactory.h"
 #include "Common/GameLOD.h"
 #include "Common/Xfer.h"
 #include "GameClient/Drawable.h"
@@ -55,6 +56,7 @@
 #include "GameLogic/Module/AIUpdate.h"
 #if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
 #include "GameNetwork/Net/ClientSnapshotApplier.h"
+#include "GameNetwork/Net/NetEventBus.h"
 #endif
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "W3DDevice/GameClient/Module/W3DModelDraw.h"
@@ -2246,6 +2248,28 @@ void W3DModelDraw::adjustAnimation(const ModelConditionInfo* prevState, Real pre
 
 }
 
+#if defined(RTS_HAS_NETCODE) && defined(RTS_TEST_API)
+// TheSuperHackers @feature QA 2026-12-28 Animation state for the Test API's per-frame trace.
+Bool W3DModelDraw::qaAnimInfo(const char*& anim, Real& frame, Int& total, Int& mode) const
+{
+	if (!m_renderObject || m_renderObject->Class_ID() != RenderObjClass::CLASSID_HLOD) return FALSE;
+	float f = 0, mult = 0;
+	HAnimClass* a = ((HLodClass*)m_renderObject)->Peek_Animation_And_Info(f, total, mode, mult);
+	if (!a) return FALSE;
+	anim = a->Get_Name();
+	frame = f;
+	return TRUE;
+}
+
+Bool Net_QaAnimInfo(const Drawable* draw, Int part, const char*& anim, Real& frame, Int& total, Int& mode)
+{
+	for (DrawModule** dm = const_cast<Drawable*>(draw)->getDrawModules(); dm && *dm; ++dm)
+		if (const W3DModelDraw* m = dynamic_cast<const W3DModelDraw*>(*dm))
+			if (part-- == 0) return m->qaAnimInfo(anim, frame, total, mode) ? TRUE : 2;
+	return FALSE;
+}
+#endif
+
 //-------------------------------------------------------------------------------------------------
 Bool W3DModelDraw::setCurAnimDurationInMsec(Real desiredDurationInMsec)
 {
@@ -2919,6 +2943,40 @@ static Bool turretNamesDiffer(const ModelConditionInfo* a, const ModelConditionI
 	return false;
 }
 
+#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
+//-------------------------------------------------------------------------------------------------
+// TheSuperHackers @bugfix QA 2026-12-28 This state was used during a logic step (aiming, launching, docking...). That
+// decides in setModelState whether a later state without animation keeps the last frame: an ICBM launcher that had fired
+// drove off and stopped with its missile up. Only the server knows, so it names each state once.
+void W3DModelDraw::sendLogicSaw(const ModelConditionInfo* state) const
+{
+	if (!Net::NetEventBus::isEnabled() || !(state->m_validStuff & ModelConditionInfo::TURRETS_VALID) || state->m_logicSawSent == Net::NetEventBus::modelStateRound())
+		return;
+	state->m_logicSawSent = Net::NetEventBus::modelStateRound();
+	const W3DModelDrawModuleData* d = getW3DModelDrawModuleData();
+	const ThingTemplate* tmpl = getDrawable()->getTemplate();
+	if (d->m_conditionStates.empty() || state < &d->m_conditionStates.front() || state > &d->m_conditionStates.back())
+		return;
+	const ModuleInfo& mi = tmpl->getDrawModuleInfo();
+	for (Int i = 0; i < mi.getCount(); ++i)
+		if (mi.getNthData(i) == d)
+		{
+			Net::NetEventBus::captureModelState(tmpl->getName().str(), i, static_cast<int>(state - &d->m_conditionStates.front()));
+			return;
+		}
+}
+
+void Net_NoteLogicModelState(const char* templateName, Int module, Int state)
+{
+	const ThingTemplate* tmpl = TheThingFactory->findTemplate(templateName, FALSE);
+	if (!tmpl || module < 0 || module >= tmpl->getDrawModuleInfo().getCount())
+		return;
+	const W3DModelDrawModuleData* d = dynamic_cast<const W3DModelDrawModuleData*>(tmpl->getDrawModuleInfo().getNthData(module));
+	if (d && state >= 0 && state < static_cast<Int>(d->m_conditionStates.size()))
+		d->m_conditionStates[state].m_logicSaw = true;
+}
+#endif
+
 //-------------------------------------------------------------------------------------------------
 /** Change the model for this drawable. If color is non-zero, it will also apply team color to the
 	model */
@@ -3030,11 +3088,23 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 #endif
 		hideAllMuzzleFlashes(newState, m_renderObject);
 
+	// TheSuperHackers @bugfix QA 2026-12-28 In the original, states first used while drawing never get TURRETS_VALID, so
+	// turretNamesDiffer rebuilds the model and a state without animation starts from the rest pose. A net client validates
+	// all of them (it has no logic update), so the old animation stayed on: a Technical's gunner kept idling on the wreck.
+	// Between states the logic does see (the server names them, see sendLogicSaw) the animation stays.
+	Bool dropOldAnimation = FALSE;
+#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
+	dropOldAnimation = TheGlobalData->m_connectAddr.isNotEmpty() && m_curState != nullptr &&
+		newState->m_animations.empty() && !m_curState->m_animations.empty() &&
+		!(newState->m_logicSaw && m_curState->m_logicSaw);
+#endif
+
 	// note that different states might use the same model; for these, don't go thru the
 	// expense of creating a new render-object. (exception: if color is changing, or subobjs are changing,
 	// or a few other things...)
 	if (m_curState == nullptr ||
 			newState->m_modelName != m_curState->m_modelName ||
+			dropOldAnimation ||
 			turretNamesDiffer(newState, m_curState)
 			// srj sez: I'm not sure why we want to do the "hard stuff" if we have projectile bones; I think
 			// it is a holdover from days gone by when bones were handled quite differently, rather than being cached.
@@ -3061,6 +3131,11 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 		//BONEPOS_DUMPREAL(draw->getScale());
 
 		newState->validateStuff(m_renderObject, draw->getScale(), getW3DModelDrawModuleData()->m_extraPublicBones);
+#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
+		// With a picture drawn every step, only a change made in this very step is still waiting to be applied.
+		if (getDrawable()->getModelDirtyFrame() == TheGameLogic->getFrame())
+			sendLogicSaw(newState);
+#endif
 		// ensure that any muzzle flashes from the *new* state, start out hidden...
 //		hideAllMuzzleFlashes(newState, m_renderObject);//moved to above
 		rebuildWeaponRecoilInfo(newState);
@@ -3187,6 +3262,11 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 		//BONEPOS_DUMPREAL(getDrawable()->getScale());
 
 		newState->validateStuff(m_renderObject, getDrawable()->getScale(), getW3DModelDrawModuleData()->m_extraPublicBones);
+#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
+		// With a picture drawn every step, only a change made in this very step is still waiting to be applied.
+		if (getDrawable()->getModelDirtyFrame() == TheGameLogic->getFrame())
+			sendLogicSaw(newState);
+#endif
 		rebuildWeaponRecoilInfo(newState);
 
 		// ensure that any muzzle flashes from the *previous* state, are hidden...
@@ -3336,6 +3416,9 @@ Bool W3DModelDraw::getProjectileLaunchOffset(
 	//BONEPOS_LOG(("validateStuffs() from within W3DModelDraw::getProjectileLaunchOffset()"));
 	//BONEPOS_DUMPREAL(getDrawable()->getScale());
 	stateToUse->validateStuff(nullptr, getDrawable()->getScale(), d->m_extraPublicBones);
+#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
+	sendLogicSaw(stateToUse);
+#endif
 
 	DEBUG_ASSERTCRASH(stateToUse->m_transitionSig == NO_TRANSITION,
 		("It is never legal to getProjectileLaunchOffset from a Transition state (they vary on a per-client basis)... however, we can fix this (see srj)\n"));
@@ -3474,6 +3557,9 @@ Int W3DModelDraw::getPristineBonePositionsForConditionState(
 		stateToUse == m_curState ? m_renderObject : nullptr,
 		getDrawable()->getScale(),
 		getW3DModelDrawModuleData()->m_extraPublicBones);
+#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
+	sendLogicSaw(stateToUse);
+#endif
 
 	const int MAX_BONE_GET = 64;
 	Matrix3D tmpMtx[MAX_BONE_GET];
@@ -3752,7 +3838,7 @@ Bool W3DModelDraw::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelTo
 
 	Bool handled = false;
 
-	if (specificBarrelToUse < 0 || specificBarrelToUse > wbvec.size())
+	if (specificBarrelToUse < 0 || specificBarrelToUse >= (Int)wbvec.size())
 		specificBarrelToUse = 0;
 
 	const ModelConditionInfo::WeaponBarrelInfo& info = wbvec[specificBarrelToUse];
@@ -3796,7 +3882,8 @@ Bool W3DModelDraw::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelTo
 		}
 	}
 
-	if (info.m_recoilBone || info.m_muzzleFlashBone)
+	// TheSuperHackers @bugfix QA 2026-12-28 The recoil list can be shorter when the barrels were found after the model state was set.
+	if ((info.m_recoilBone || info.m_muzzleFlashBone) && specificBarrelToUse < (Int)m_weaponRecoilInfoVec[wslot].size())
 	{
 		//DEBUG_LOG(("START muzzleflash %08lx for Draw %08lx state %s at frame %d",info.m_muzzleFlashBone,this,m_curState->m_description.str(),TheGameLogic->getFrame()));
 		WeaponRecoilInfo& recoil = m_weaponRecoilInfoVec[wslot][specificBarrelToUse];

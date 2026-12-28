@@ -62,6 +62,9 @@
 #include "GameLogic/Module/ActiveBody.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/ContainModule.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 
 
@@ -647,6 +650,17 @@ UpdateSleepTime SpectreGunshipUpdate::update()
             }
 
 
+#ifdef RTS_HAS_NETCODE
+			// TheSuperHackers @bugfix QA 2026-12-28 Client-only particles made by game logic: send them to the players.
+			if ( data->m_gattlingStrafeFXParticleSystem && Net::NetEventBus::isEnabled() )
+			{
+				Coord3D dust;
+				dust.x = m_gattlingTargetPosition.x + GameClientRandomValueReal( -5.0f, 5.0f );
+				dust.y = m_gattlingTargetPosition.y + GameClientRandomValueReal( -5.0f, 5.0f );
+				dust.z = TheTerrainLogic->getGroundHeight( dust.x, dust.y );
+				Net::NetEventBus::captureParticle( data->m_gattlingStrafeFXParticleSystem->getName().str(), &dust, 0u, 0u );
+			}
+#endif
 			const Player *localPlayer = rts::getObservedOrLocalPlayer();
 
 			//Make sure the gunship is visible to the player before drawing effects.

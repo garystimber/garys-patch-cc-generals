@@ -62,6 +62,8 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameNetwork/Net/NetEventBus.h"
+#include "GameClient/Drawable.h"
+#include "GameClient/GameClient.h"
 #endif
 #include "Common/PlayerList.h"
 #include "Common/OptionPreferences.h"
@@ -386,7 +388,21 @@ void AudioManager::getInfoForAudioEvent( const AudioEventRTS *eventToFindAndFill
 }
 
 //-------------------------------------------------------------------------------------------------
+#if defined(RTS_HAS_NETCODE) && defined(RTS_TEST_API)
+namespace Net { void qaCountEffect(const char* prefix, const char* name); }
+#endif
+#ifdef RTS_HAS_NETCODE
 AudioHandle AudioManager::addAudioEvent(const AudioEventRTS *eventToAdd)
+{
+	AudioHandle netLoop = AHSV_NoSound;
+	const AudioHandle handle = addAudioEventLocal(eventToAdd, netLoop);
+	return netLoop != AHSV_NoSound ? netLoop : handle;
+}
+
+AudioHandle AudioManager::addAudioEventLocal(const AudioEventRTS *eventToAdd, AudioHandle &netLoop)
+#else
+AudioHandle AudioManager::addAudioEvent(const AudioEventRTS *eventToAdd)
+#endif
 {
 	if (eventToAdd->getEventName().isEmpty() || eventToAdd->getEventName() == "NoSound") {
 		return AHSV_NoSound;
@@ -419,6 +435,32 @@ AudioHandle AudioManager::addAudioEvent(const AudioEventRTS *eventToAdd)
 		else if (evMut->getOwnerType() == OT_Positional)
 			pos = evMut->getPosition();
 
+		// TheSuperHackers @bugfix QA 2026-12-28 Endless sounds (turret motors, spraying, hacking, building) get a handle that lives until
+		// removeAudioEvent, so the clients can play and stop them. A drawable's own ambient loop is started by the client itself.
+		uint32_t loopKey = 0u;
+		uint32_t beamKey = 0u;
+		bool ownAmbient = false;
+		if (ei && ei->isPermanentSound())
+		{
+			if (!obj && evMut->getOwnerType() == OT_Drawable)
+			{
+				const Drawable* beam = TheGameClient ? TheGameClient->findDrawableByID(evMut->getDrawableID()) : nullptr;
+				if (beam && !beam->getObject())
+				{
+					pos = beam->getPosition();
+					beamKey = 0x80000000u | static_cast<uint32_t>(evMut->getDrawableID());
+				}
+				else
+					ownAmbient = true;
+			}
+			if (!ownAmbient && (obj || beamKey != 0u))
+			{
+				netLoop = allocateNewHandle();
+				loopKey = static_cast<uint32_t>(netLoop);
+				Net::NetEventBus::startLoop(loopKey);
+			}
+		}
+
 		int ownerIdx = eventToAdd->getPlayerIndex();
 		if ((ownerIdx < 0 || !ThePlayerList || ownerIdx >= ThePlayerList->getPlayerCount()) && obj && obj->getControllingPlayer())
 			ownerIdx = static_cast<int>(obj->getControllingPlayer()->getPlayerIndex());
@@ -447,12 +489,15 @@ AudioHandle AudioManager::addAudioEvent(const AudioEventRTS *eventToAdd)
 				aud = (ownerIdx >= 0) ? Net::NetEventAudience::OWNER : Net::NetEventAudience::GLOBAL;
 			}
 		}
-		Net::NetEventBus::captureAudio(
+		if (beamKey != 0u)
+			aud = Net::NetEventAudience::GLOBAL;
+		if (!ownAmbient) Net::NetEventBus::captureAudio(
 			eventToAdd->getEventName().str(),
 			pos,
-			(oid != INVALID_ID) ? static_cast<uint32_t>(oid) : 0u,
+			beamKey != 0u ? beamKey : (oid != INVALID_ID) ? static_cast<uint32_t>(oid) : 0u,
 			aud,
-			ownerIdx >= 0 ? ownerIdx : 0);
+			ownerIdx >= 0 ? ownerIdx : 0,
+			loopKey);
 	}
 #endif
 
@@ -513,6 +558,10 @@ AudioHandle AudioManager::addAudioEvent(const AudioEventRTS *eventToAdd)
 	{
 		return AHSV_NotForLocal;
 	}
+#endif
+
+#if defined(RTS_HAS_NETCODE) && defined(RTS_TEST_API)
+	Net::qaCountEffect("A:", audioEvent->getEventName().str());
 #endif
 
 	// cull muted audio
@@ -632,6 +681,11 @@ void AudioManager::removeAudioEvent(AudioHandle audioEvent)
 	if (audioEvent < AHSV_FirstHandle) {
 		return;
 	}
+
+#ifdef RTS_HAS_NETCODE
+	if (Net::NetEventBus::stopLoop(static_cast<uint32_t>(audioEvent)))
+		return;
+#endif
 
 	AudioRequest *req = allocateAudioRequest();
 	req->m_handleToInteractOn = audioEvent;

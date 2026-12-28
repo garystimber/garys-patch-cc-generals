@@ -44,6 +44,9 @@
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/FirestormDynamicGeometryInfoUpdate.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
@@ -156,6 +159,16 @@ UpdateSleepTime FirestormDynamicGeometryInfoUpdate::update()
 				m_myParticleSystemID[ i ] = sys->getSystemID();
 
 			}
+#ifdef RTS_HAS_NETCODE
+			// TheSuperHackers @bugfix QA 2026-12-28 Client-only particles made by game logic: send them to the players.
+			if( modData->m_particleSystem[ i ] && Net::NetEventBus::isEnabled() )
+			{
+				Coord3D up;	// attached, so it ends with this object
+				up.zero();
+				up.z = pos.z - getObject()->getPosition()->z;
+				Net::NetEventBus::captureParticle( modData->m_particleSystem[ i ]->getName().str(), &up, static_cast<uint32_t>( getObject()->getID() ), 0u );
+			}
+#endif
 
 		}
 

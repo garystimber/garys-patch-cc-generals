@@ -97,7 +97,7 @@ public:
 	void initLaser( const Object *parent, const Object *target, const Coord3D *startPos, const Coord3D *endPos, AsciiString parentBoneName, Int sizeDeltaFrames = 0 );
 
 	const LaserRadiusUpdate& getLaserRadiusUpdate() const { return m_laserRadius; }
-	void setDecayFrames( UnsignedInt decayFrames ) { m_laserRadius.setDecayFrames(decayFrames); }
+	void setDecayFrames( UnsignedInt decayFrames );
 	Real getWidthScale() const { return m_laserRadius.getWidthScale(); }
 
 	const Coord3D* getStartPos() const { return &m_startPos; }
@@ -129,4 +129,14 @@ protected:
 	AsciiString m_parentBoneName;
 
 	LaserRadiusUpdate m_laserRadius;
+#ifdef RTS_HAS_NETCODE
+	void sendToClients( const Object *parent, Int sizeDeltaFrames ); ///< dedicated server: tell the clients about this beam
+	Bool m_netSent = FALSE;			///< the clients know this beam
+	Bool m_netNeedsStop = FALSE;	///< its lifetime was not known when it was sent
+	Coord3D m_netStart;
+	Coord3D m_netEnd;
+#ifdef RTS_TEST_API
+	bool m_qaCounted = false;
+#endif
+#endif
 };

@@ -72,6 +72,9 @@
 
 
 #include "Common/CRCDebug.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -982,6 +985,15 @@ protected:
 			{
 				sys->attachToObject(obj);
 			}
+#ifdef RTS_HAS_NETCODE
+			// TheSuperHackers @bugfix QA 2026-12-28 Smoke and fire trails of flying wreckage.
+			if (tmp && Net::NetEventBus::isEnabled())
+			{
+				Coord3D noOffset;
+				noOffset.zero();
+				Net::NetEventBus::captureParticle(m_particleSysName.str(), &noOffset, static_cast<uint32_t>(obj->getID()), 0u, false, &chunkPos);
+			}
+#endif
 		}
 
 		if (m_ignorePrimaryObstacle)

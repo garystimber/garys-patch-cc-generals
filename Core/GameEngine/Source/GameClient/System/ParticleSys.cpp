@@ -3349,6 +3349,9 @@ void ParticleSystemManager::setOnScreenParticleCount(int count)
 	m_onScreenParticleCount = count;
 }
 
+#if defined(RTS_HAS_NETCODE) && defined(RTS_TEST_API)
+namespace Net { void qaCountEffect(const char* prefix, const char* name); }
+#endif
 // ------------------------------------------------------------------------------------------------
 /** Given a file containing particle system properties, create a new instance of it */
 // ------------------------------------------------------------------------------------------------
@@ -3360,6 +3363,9 @@ ParticleSystem *ParticleSystemManager::createParticleSystem( const ParticleSyste
 
 	m_uniqueSystemID = (ParticleSystemID)((UnsignedInt)m_uniqueSystemID + 1);
 	ParticleSystem *sys = newInstance(ParticleSystem)( sysTemplate, m_uniqueSystemID, createSlaves );
+#if defined(RTS_HAS_NETCODE) && defined(RTS_TEST_API)
+	Net::qaCountEffect("P:", sysTemplate->getName().str());
+#endif
 	return sys;
 }
 

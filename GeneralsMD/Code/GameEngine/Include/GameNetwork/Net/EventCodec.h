@@ -61,12 +61,15 @@ struct WeaponFireInfo
 	bool detonation = false;
 	bool fxSuppressed = false;
 	uint32_t veterancy = 0;
+	bool active = false; // fired by the unit's selected weapon: only that one shows the FIRING pose (not auras, point defence)
+	bool emptiesClip = false; // the clip is empty after it: RELOADING follows, not BETWEEN_FIRING_SHOTS
+	bool atSelf = false; // fired at the shooter's own place (bomb trucks, death weapons): shown even when the shooter is already gone
 };
 
 inline uint32_t packWeaponFire(const WeaponFireInfo& w)
 {
 	return (w.slot & 0x3u) | ((w.barrel < 64u ? w.barrel : 63u) << 2) | (w.detonation ? 0x100u : 0u) |
-		(w.fxSuppressed ? 0x200u : 0u) | ((w.veterancy & 0x3u) << 10);
+		(w.fxSuppressed ? 0x200u : 0u) | ((w.veterancy & 0x3u) << 10) | (w.active ? 0x1000u : 0u) | (w.emptiesClip ? 0x2000u : 0u) | (w.atSelf ? 0x4000u : 0u);
 }
 
 inline WeaponFireInfo unpackWeaponFire(uint32_t bits)
@@ -77,6 +80,9 @@ inline WeaponFireInfo unpackWeaponFire(uint32_t bits)
 	w.detonation = (bits & 0x100u) != 0u;
 	w.fxSuppressed = (bits & 0x200u) != 0u;
 	w.veterancy = (bits >> 10) & 0x3u;
+	w.active = (bits & 0x1000u) != 0u;
+	w.emptiesClip = (bits & 0x2000u) != 0u;
+	w.atSelf = (bits & 0x4000u) != 0u;
 	return w;
 }
 

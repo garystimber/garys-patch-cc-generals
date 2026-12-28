@@ -67,6 +67,9 @@
 
 #include <Utility/interlocked_adapter.h>
 #include "MilesLoader.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 #include <dsound.h>
 
@@ -1495,6 +1498,10 @@ void MilesAudioManager::closeDevice()
 //-------------------------------------------------------------------------------------------------
 Bool MilesAudioManager::isCurrentlyPlaying( AudioHandle handle )
 {
+#ifdef RTS_HAS_NETCODE
+	if (Net::NetEventBus::isLoopActive(static_cast<uint32_t>(handle)))
+		return true;
+#endif
 	std::list<PlayingAudio *>::iterator it;
 	PlayingAudio *playing;
 

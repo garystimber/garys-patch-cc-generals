@@ -55,6 +55,9 @@
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameLogic/Module/ParticleUplinkCannonUpdate.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Module/ActiveBody.h"
 
@@ -836,6 +839,25 @@ UpdateSleepTime ParticleUplinkCannonUpdate::update()
 	return UPDATE_SLEEP_NONE;
 }
 
+#ifdef RTS_HAS_NETCODE
+// TheSuperHackers @bugfix QA 2026-12-28 The glow on the cannon's nodes exists only as client particles: send it to the players.
+static void sendCannonFlare( const Object *cannon, const ParticleSystemTemplate *tmp, const Coord3D &worldPos )
+{
+	if( !Net::NetEventBus::isEnabled() || !cannon || !tmp )
+		return;
+	const Coord3D *base = cannon->getPosition();
+	const Real c = Cos( cannon->getOrientation() );
+	const Real s = Sin( cannon->getOrientation() );
+	const Real dx = worldPos.x - base->x;
+	const Real dy = worldPos.y - base->y;
+	Coord3D offset;
+	offset.x = dx * c + dy * s;
+	offset.y = dy * c - dx * s;
+	offset.z = worldPos.z - base->z;
+	Net::NetEventBus::captureParticle( tmp->getName().str(), &offset, static_cast<uint32_t>( cannon->getID() ), 0u, true );
+}
+#endif
+
 //-------------------------------------------------------------------------------------------------
 void ParticleUplinkCannonUpdate::createOuterNodeParticleSystems( IntensityTypes intensity )
 {
@@ -870,6 +892,9 @@ void ParticleUplinkCannonUpdate::createOuterNodeParticleSystems( IntensityTypes 
 					m_outerSystemIDs[ i ] = system->getSystemID();
 					system->setPosition( &m_outerNodePositions[ i ] );
 					system->setLocalTransform( &m_outerNodeOrientations[ i ] );
+#ifdef RTS_HAS_NETCODE
+					sendCannonFlare( getObject(), tmp, m_outerNodePositions[ i ] );
+#endif
 				}
 			}
 		}
@@ -953,6 +978,9 @@ void ParticleUplinkCannonUpdate::createConnectorFlare( IntensityTypes intensity 
 		{
 			m_connectorSystemID = system->getSystemID();
 			system->setPosition( &m_connectorNodePosition );
+#ifdef RTS_HAS_NETCODE
+			sendCannonFlare( getObject(), tmp, m_connectorNodePosition );
+#endif
 		}
 	}
 }
@@ -985,6 +1013,9 @@ void ParticleUplinkCannonUpdate::createLaserBaseFlare( IntensityTypes intensity 
 		{
 			m_laserBaseSystemID = system->getSystemID();
 			system->setPosition( &m_laserOriginPosition );
+#ifdef RTS_HAS_NETCODE
+			sendCannonFlare( getObject(), tmp, m_laserOriginPosition );
+#endif
 		}
 	}
 }
@@ -1086,6 +1117,13 @@ void ParticleUplinkCannonUpdate::createGroundHitParticleSystem( IntensityTypes i
 void ParticleUplinkCannonUpdate::removeAllEffects()
 {
 	const ParticleUplinkCannonUpdateModuleData *data = getParticleUplinkCannonUpdateModuleData();
+#ifdef RTS_HAS_NETCODE
+	Bool anyFlare = m_connectorSystemID != INVALID_PARTICLE_SYSTEM_ID || m_laserBaseSystemID != INVALID_PARTICLE_SYSTEM_ID;
+	for( UnsignedInt n = 0; n < data->m_outerEffectNumBones; n++ )
+		anyFlare = anyFlare || m_outerSystemIDs[ n ] != INVALID_PARTICLE_SYSTEM_ID;
+	if( anyFlare && Net::NetEventBus::isEnabled() )
+		Net::NetEventBus::captureParticleStop( static_cast<uint32_t>( getObject()->getID() ) );
+#endif
 	for( UnsignedInt i = 0; i < data->m_outerEffectNumBones; i++ )
 	{
 		if( m_outerSystemIDs[ i ] != INVALID_PARTICLE_SYSTEM_ID )

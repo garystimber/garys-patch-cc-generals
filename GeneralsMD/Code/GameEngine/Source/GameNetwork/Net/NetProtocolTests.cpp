@@ -1416,7 +1416,16 @@ int main()
 		w.slot = 2; w.barrel = 5; w.detonation = true; w.fxSuppressed = false; w.veterancy = 3;
 		const Net::WeaponFireInfo r = Net::unpackWeaponFire(Net::packWeaponFire(w));
 		EXPECT_EQ(r.slot, 2u); EXPECT_EQ(r.barrel, 5u); EXPECT_TRUE(r.detonation);
-		EXPECT_TRUE(!r.fxSuppressed); EXPECT_EQ(r.veterancy, 3u);
+		EXPECT_TRUE(!r.fxSuppressed); EXPECT_EQ(r.veterancy, 3u); EXPECT_TRUE(!r.active);
+		w.active = true;
+		EXPECT_TRUE(Net::unpackWeaponFire(Net::packWeaponFire(w)).active);
+		EXPECT_TRUE(!Net::unpackWeaponFire(Net::packWeaponFire(w)).emptiesClip);
+		w.emptiesClip = true;
+		EXPECT_TRUE(Net::unpackWeaponFire(Net::packWeaponFire(w)).emptiesClip);
+		EXPECT_TRUE(!Net::unpackWeaponFire(Net::packWeaponFire(w)).atSelf);
+		w.atSelf = true;
+		EXPECT_TRUE(Net::unpackWeaponFire(Net::packWeaponFire(w)).atSelf);
+		EXPECT_EQ(Net::unpackWeaponFire(Net::packWeaponFire(w)).veterancy, 3u);
 		EXPECT_EQ(Net::packWeaponFire(Net::WeaponFireInfo()), 0u);
 		w = Net::WeaponFireInfo(); w.barrel = 200; w.fxSuppressed = true;
 		const Net::WeaponFireInfo clamp = Net::unpackWeaponFire(Net::packWeaponFire(w));

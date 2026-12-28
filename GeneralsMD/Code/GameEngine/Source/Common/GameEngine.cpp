@@ -115,6 +115,8 @@
 #include "Common/MultiplayerSettings.h"
 #include "GameNetwork/GameInfo.h"
 #include "GameNetwork/Net/ClientSnapshotApplier.h"
+#include "GameNetwork/Net/NetEventBus.h"
+#include "GameLogic/Module/LaserUpdate.h"
 #include "GameNetwork/Net/ClientTrace.h"
 #include "Common/AudioEventInfo.h"
 #include "Common/Player.h"
@@ -964,8 +966,157 @@ DECLARE_PERF_TIMER(GameEngine_update)
 // TheSuperHackers @bugfix QA 2026-12-20 Particle systems from "PS!" events, per server object, until a "PS-" event.
 static std::unordered_map<uint32_t, std::vector<ParticleSystemID>> s_netTrackedParticles;
 
+// TheSuperHackers @bugfix QA 2026-12-28 Laser beams from "LZ!" events (see NetEventBus::captureLaser), by the server's beam key.
+struct NetBeam
+{
+	DrawableID id = INVALID_DRAWABLE_ID;
+	double endFrame = 0.0; // 0 = until "LZ-"
+};
+static std::unordered_map<uint32_t, NetBeam> s_netBeams;
+static std::unordered_map<uint32_t, Coord3D> s_netBeamStarts;
+
+static LaserUpdate* findNetBeam(uint32_t key, Drawable** outDraw = nullptr)
+{
+	auto it = s_netBeams.find(key);
+	Drawable* draw = it != s_netBeams.end() ? TheGameClient->findDrawableByID(it->second.id) : nullptr;
+	if (outDraw) *outDraw = draw;
+	static const NameKeyType key_LaserUpdate = NAMEKEY("LaserUpdate");
+	return draw ? (LaserUpdate*)draw->findClientUpdateModule(key_LaserUpdate) : nullptr;
+}
+
+static void removeNetBeam(uint32_t key)
+{
+	Drawable* draw = nullptr;
+	findNetBeam(key, &draw);
+	if (draw) TheGameClient->destroyDrawable(draw);
+	s_netBeams.erase(key);
+	s_netBeamStarts.erase(key);
+}
+
+static void ageNetBeams(double frame)
+{
+	static double s_lastFrame = 0.0;
+	if (frame + 60.0 < s_lastFrame)
+	{
+		// A new match: GameClient::reset already destroyed the old drawables and the ids start over.
+		s_netBeams.clear();
+		s_netBeamStarts.clear();
+	}
+	s_lastFrame = frame;
+	for (auto it = s_netBeams.begin(); it != s_netBeams.end(); )
+	{
+		const uint32_t key = it->first;
+		const bool over = it->second.endFrame > 0.0 && frame >= it->second.endFrame;
+		++it;
+		if (over) removeNetBeam(key);
+	}
+}
+
+// Endless sounds by the server's handle: they stop with "AL-" or with their object.
+struct NetLoop
+{
+	AudioHandle handle = AHSV_NoSound;
+	ObjectID object = INVALID_ID;
+};
+static std::unordered_map<uint32_t, NetLoop> s_netLoops;
+
+static void stopNetLoop(uint32_t key)
+{
+	auto it = s_netLoops.find(key);
+	if (it == s_netLoops.end()) return;
+	if (TheAudio) TheAudio->removeAudioEvent(it->second.handle);
+	s_netLoops.erase(it);
+}
+
+static void ageNetLoops(double frame)
+{
+	static double s_lastFrame = 0.0;
+	const bool newMatch = frame + 60.0 < s_lastFrame;
+	s_lastFrame = frame;
+	for (auto it = s_netLoops.begin(); it != s_netLoops.end(); )
+	{
+		const uint32_t key = it->first;
+		const bool gone = it->second.object != INVALID_ID && TheGameLogic && !TheGameLogic->findObjectByID(it->second.object);
+		++it;
+		if (newMatch || gone) stopNetLoop(key);
+	}
+}
+
+// The trail of a thing created this very tick can arrive before the snapshot that brings the thing.
+struct NetTrail
+{
+	const ParticleSystemTemplate* tmpl;
+	Coord3D offset;
+	uint32_t object;
+	uint32_t lifetime;
+	bool tracked;
+	uint32_t frame;
+};
+static std::vector<NetTrail> s_netTrails;
+static bool playNetTrail(const NetTrail& t);
+
+extern void Net_NoteLogicModelState(const char* templateName, Int module, Int state);	// W3DModelDraw.cpp
+static void playNetBeam(const std::string& name, const Net::NetEvent& ev, Coord3D pos)
+{
+	const uint32_t key = ev.hasSecondaryId ? ev.secondaryId : 0u;
+	if (key == 0u || !TheGameClient || !TheThingFactory || !TheGameLogic) return;
+	if (name[2] == '-') { removeNetBeam(key); return; }
+	if (name[1] == 'D')
+	{
+		if (LaserUpdate* beam = findNetBeam(key)) beam->setDecayFrames(ev.objectId);
+		return;
+	}
+	if (!ev.hasPosition) return;
+	if (name[2] == '^') pos.z += Net::NetEventBus::LASER_HIGH_Z;
+	if (name[1] == 'S') { s_netBeamStarts[key] = pos; return; }
+
+	const size_t p1 = name.find('|'), p2 = name.find('|', p1 + 1), p3 = name.find('|', p2 + 1);
+	if (p1 == std::string::npos || p2 == std::string::npos || p3 == std::string::npos) return;
+	const Object* parent = ev.hasObjectId ? TheGameLogic->findObjectByID(static_cast<ObjectID>(ev.objectId)) : nullptr;
+	auto start = s_netBeamStarts.find(key);
+	if (ev.hasObjectId ? (!parent || !parent->getDrawable()) : start == s_netBeamStarts.end()) return;
+	LaserUpdate* beam = findNetBeam(key);
+	if (!beam)
+	{
+		const ThingTemplate* tmpl = TheThingFactory->findTemplate(AsciiString(name.substr(3, p1 - 3).c_str()), FALSE);
+		Drawable* draw = tmpl ? TheThingFactory->newDrawable(tmpl) : nullptr;
+		if (!draw) return;
+		s_netBeams[key].id = draw->getID();
+		beam = findNetBeam(key);
+		if (!beam) { removeNetBeam(key); return; }
+	}
+	const int life = std::atoi(name.c_str() + p3 + 1);
+	s_netBeams[key].endFrame = life > 0 ? static_cast<double>(ev.frame) + life : 0.0;
+	beam->initLaser(parent, nullptr, parent ? parent->getPosition() : &start->second, &pos,
+		AsciiString(name.substr(p1 + 1, p2 - p1 - 1).c_str()), std::atoi(name.c_str() + p2 + 1));
+}
+
+static bool playNetTrail(const NetTrail& t)
+{
+	const Object* attach = TheGameLogic ? TheGameLogic->findObjectByID(static_cast<ObjectID>(t.object)) : nullptr;
+	if (!attach || !attach->getDrawable()) return false;
+	if (ParticleSystem* sys = TheParticleSystemManager->createParticleSystem(t.tmpl))
+	{
+		sys->attachToObject(attach);
+		sys->setPosition(&t.offset);
+		if (t.lifetime) sys->setSystemLifetime(t.lifetime);
+		if (t.tracked) s_netTrackedParticles[t.object].push_back(sys->getSystemID());
+	}
+	return true;
+}
+
 static void playNetworkEvents(Net::NetClient& client, double frame)
 {
+	ageNetBeams(frame);
+	ageNetLoops(frame);
+	for (size_t i = 0; i < s_netTrails.size(); )
+	{
+		const NetTrail t = s_netTrails[i];
+		if (playNetTrail(t) || frame > t.frame + 15.0 || frame + 60.0 < t.frame)
+			s_netTrails.erase(s_netTrails.begin() + i);
+		else
+			++i;
+	}
 	Net::NetEvent ev;
 	for (int i=0; i<128 && client.popPlayback(frame,ev); ++i)
 	{
@@ -1001,7 +1152,13 @@ static void playNetworkEvents(Net::NetClient& client, double frame)
 				audio.setEventName(name.c_str());
 				if (!TheAudio->isValidAudioEvent(&audio)) break;
 				const AudioEventInfo* info = audio.getAudioEventInfo();
-				if (!info || info->isPermanentSound()) break; // no stop event on this lane
+				if (!info) break;
+				const uint32_t loopKey = info->isPermanentSound() && ev.hasSecondaryId ? ev.secondaryId : 0u;
+				if (info->isPermanentSound())
+				{
+					if (loopKey == 0u || !ev.hasObjectId) break;
+					stopNetLoop(loopKey);
+				}
 				if (origin) audio.setPosition(origin);
 				// Server already authorized delivery; set owning player index so ST_PLAYER/ST_ALLIES/ST_ENEMIES
 				// sounds pass AudioManager::shouldPlayLocally() instead of dropping or hitting DEBUG_CRASH.
@@ -1023,6 +1180,26 @@ static void playNetworkEvents(Net::NetClient& client, double frame)
 				}
 				if (audioPlayerIdx >= 0)
 					audio.setPlayerIndex(audioPlayerIdx);
+				if (loopKey != 0u)
+				{
+					NetLoop loop;
+					if (ev.objectId & 0x80000000u)
+					{
+						Drawable* beam = nullptr;
+						findNetBeam(ev.objectId & 0x7FFFFFFFu, &beam);
+						if (!beam) break;
+						audio.setDrawableID(beam->getID());
+					}
+					else
+					{
+						if (!TheGameLogic || !TheGameLogic->findObjectByID(static_cast<ObjectID>(ev.objectId))) break;
+						loop.object = static_cast<ObjectID>(ev.objectId);
+						audio.setObjectID(loop.object);
+					}
+					loop.handle = TheAudio->addAudioEvent(&audio);
+					s_netLoops[loopKey] = loop;
+					break;
+				}
 				TheAudio->addAudioEvent(&audio);
 				// TheSuperHackers @bugfix QA 2026-12-19 The capture tick sound arrives, but the matching flash on the
 				// building (SpecialAbilityUpdate, drawable-side on the server) did not. Replay it with the tick.
@@ -1057,11 +1234,41 @@ static void playNetworkEvents(Net::NetClient& client, double frame)
 				}
 				break;
 			}
+			if (name.size() >= 3 && name[0] == 'L' && (name[1] == 'Z' || name[1] == 'S' || name[1] == 'D') &&
+				(name[2] == '!' || name[2] == '^' || name[2] == '-'))
+			{
+				playNetBeam(name, ev, pos);
+				break;
+			}
+			if (name.compare(0, 3, "AL-") == 0)
+			{
+				if (ev.hasSecondaryId) stopNetLoop(ev.secondaryId);
+				break;
+			}
+			if (name.compare(0, 3, "MS!") == 0)
+			{
+				const size_t a = name.find('|');
+				const size_t b = a == std::string::npos ? a : name.find('|', a + 1);
+				if (b != std::string::npos)
+					Net_NoteLogicModelState(name.substr(3, a - 3).c_str(), atoi(name.c_str() + a + 1), atoi(name.c_str() + b + 1));
+				break;
+			}
+			if (name.compare(0, 3, "AT!") == 0)
+			{
+				if (ev.hasObjectId && ev.hasSecondaryId)
+					Net::ClientSnapshotApplier::instance().setAnimTime(ev.objectId, ev.frame, ev.secondaryId);
+				break;
+			}
 			if (name.compare(0, 3, "PS:") == 0 || name.compare(0, 3, "PS!") == 0)
 			{
 				const ParticleSystemTemplate* tmpl = TheParticleSystemManager ? TheParticleSystemManager->findTemplate(AsciiString(name.c_str() + 3)) : nullptr;
 				const Object* attach = (ev.hasObjectId && TheGameLogic) ? TheGameLogic->findObjectByID(static_cast<ObjectID>(ev.objectId)) : nullptr;
-				if (tmpl && ev.hasPosition && (attach || !ev.hasObjectId))
+				if (tmpl && ev.hasPosition && ev.hasObjectId && !attach)
+				{
+					if (s_netTrails.size() < 256u)
+						s_netTrails.push_back({tmpl, pos, ev.objectId, ev.hasSecondaryId ? ev.secondaryId : 0u, name[2] == '!', ev.frame});
+				}
+				else if (tmpl && ev.hasPosition)
 				{
 					if (ParticleSystem* sys = TheParticleSystemManager->createParticleSystem(tmpl))
 					{
@@ -1089,6 +1296,8 @@ static void playNetworkEvents(Net::NetClient& client, double frame)
 				if (!wt) break;
 				const Net::WeaponFireInfo info = Net::unpackWeaponFire(ev.hasSecondaryId ? ev.secondaryId : 0u);
 				if (info.slot >= WEAPONSLOT_COUNT) break;
+				if (info.active && !info.detonation)
+					Net::ClientSnapshotApplier::instance().showShot(ev.objectId, static_cast<int>(info.slot), info.barrel, ev.frame, info.emptiesClip);
 				const VeterancyLevel vet = static_cast<VeterancyLevel>(info.veterancy < LEVEL_COUNT ? info.veterancy : 0);
 				const FXList* fx = info.fxSuppressed ? nullptr :
 					(info.detonation ? wt->getProjectileDetonateFX(vet) : wt->getFireFX(vet));
@@ -1123,7 +1332,7 @@ static void playNetworkEvents(Net::NetClient& client, double frame)
 							wt->getPrimaryDamageRadius(bonus));
 					}
 				}
-				else if (fx && (info.detonation || wt->isContactWeapon()))
+				else if (fx && (info.detonation || info.atSelf || wt->isContactWeapon()))
 				{
 					// The projectile (or melee shooter) is already gone here: its detonation happens at the target.
 					FXList::doFXPos(fx, &targetPos, nullptr, wt->getWeaponSpeed(), nullptr, wt->getPrimaryDamageRadius(bonus));

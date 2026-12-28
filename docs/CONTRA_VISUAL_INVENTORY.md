@@ -1,5 +1,7 @@
 # Contra X client visuals: inventory (2026-12-20)
 
+Per-unit audit (all 782 armed units): `docs/CONTRA_UNIT_INVENTORY.md`. Comparison with the original (beams, loops, particles): `docs/STATUS.md`.
+
 Fixes are per engine system, so each fixes every Contra X object that uses that module. The lists below are
 object counts from the Contra X Beta 2 Patch 1 INIs (all subfactions, incl. Boss_/Cybr_).
 

@@ -59,6 +59,9 @@
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/DamageModule.h"
 #include "GameLogic/Module/DieModule.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/ClientSnapshotApplier.h"
+#endif
 
 
 
@@ -959,6 +962,10 @@ void ActiveBody::setMaxHealth( Real maxHealth, MaxHealthChangeType healthChangeT
 // ------------------------------------------------------------------------------------------------
 void ActiveBody::evaluateVisualCondition()
 {
+#ifdef RTS_HAS_NETCODE
+	if (Net::ClientSnapshotApplier::damageVisualsDeferred())
+		return;
+#endif
 
 	Drawable* draw = getObject()->getDrawable();
 	if (draw)

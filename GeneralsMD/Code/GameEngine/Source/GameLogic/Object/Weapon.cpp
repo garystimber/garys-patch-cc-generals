@@ -952,6 +952,10 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 			info.detonation = isProjectileDetonation ? true : false;
 			info.fxSuppressed = (TheGameLogic->getFrame() < firingWeapon->getSuspendFXFrame());
 			info.veterancy = static_cast<uint32_t>(v);
+			info.active = !isProjectileDetonation && sourceObj->getCurrentWeapon() == firingWeapon;
+			info.emptiesClip = firingWeapon->getAutoReloadsClip() && firingWeapon->getRemainingAmmo() <= 1u;
+			const Coord3D* shooterPos = sourceObj->getPosition();
+			info.atSelf = !isProjectileDetonation && fabs(targetPos.x - shooterPos->x) < 2.0f && fabs(targetPos.y - shooterPos->y) < 2.0f;
 			Net::NetEventBus::captureWeaponFire(getName().str(), &targetPos,
 				static_cast<uint32_t>(sourceObj->getID()), Net::packWeaponFire(info));
 			handled = TRUE;

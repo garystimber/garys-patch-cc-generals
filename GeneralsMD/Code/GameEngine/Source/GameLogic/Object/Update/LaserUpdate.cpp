@@ -42,7 +42,14 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/GameLogic.h" // For frame number
 #include "GameLogic/Module/LaserUpdate.h"
+#include "GameLogic/Module/DeletionUpdate.h"
 #include "WWMath/vector3.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#ifdef RTS_TEST_API
+namespace Net { void qaCountEffect(const char* prefix, const char* name); }
+#endif
+#endif
 
 
 //-------------------------------------------------------------------------------------------------
@@ -99,6 +106,10 @@ LaserUpdate::LaserUpdate( Thing *thing, const ModuleData* moduleData ) : ClientU
 //-------------------------------------------------------------------------------------------------
 LaserUpdate::~LaserUpdate()
 {
+#ifdef RTS_HAS_NETCODE
+	if( m_netNeedsStop && Net::NetEventBus::isEnabled() && getDrawable() )
+		Net::NetEventBus::captureLaserStop( static_cast<uint32_t>( getDrawable()->getID() ) );
+#endif
 
 	if( m_particleSystemID != INVALID_PARTICLE_SYSTEM_ID )
 		TheParticleSystemManager->destroyParticleSystemByID( m_particleSystemID );
@@ -297,6 +308,11 @@ void LaserUpdate::initLaser( const Object *parent, const Object *target, const C
 	const LaserUpdateModuleData *data = getLaserUpdateModuleData();
 	ParticleSystem *system;
 
+#if defined(RTS_HAS_NETCODE) && defined(RTS_TEST_API)
+	if( !m_qaCounted && getDrawable() )
+		Net::qaCountEffect( "L:", getDrawable()->getTemplate()->getName().str() );
+	m_qaCounted = true;
+#endif
 	m_laserRadius.initRadius( sizeDeltaFrames );
 
 	// Write down the bone name override
@@ -417,7 +433,55 @@ void LaserUpdate::initLaser( const Object *parent, const Object *target, const C
 	}
 
 	m_dirty = true;
+#ifdef RTS_HAS_NETCODE
+	if( Net::NetEventBus::isEnabled() )
+		sendToClients( parent, sizeDeltaFrames );
+#endif
 }
+
+//-------------------------------------------------------------------------------------------------
+void LaserUpdate::setDecayFrames( UnsignedInt decayFrames )
+{
+	m_laserRadius.setDecayFrames( decayFrames );
+#ifdef RTS_HAS_NETCODE
+	if( m_netSent && decayFrames > 0 && Net::NetEventBus::isEnabled() && getDrawable() )
+		Net::NetEventBus::captureLaserDecay( static_cast<uint32_t>( getDrawable()->getID() ), decayFrames );
+#endif
+}
+
+#ifdef RTS_HAS_NETCODE
+//-------------------------------------------------------------------------------------------------
+void LaserUpdate::sendToClients( const Object *parent, Int sizeDeltaFrames )
+{
+	const Drawable *draw = getDrawable();
+	if( !draw )
+		return;
+	// Targeting lasers and the particle cannon set their beam again every frame: send only a beam that moved.
+	// With a parent the client follows the parent's bone by itself.
+	// A beam with a target flare and no muzzle flare restarts the flare on every call (see initLaser): send every one of those.
+	const LaserUpdateModuleData *data = getLaserUpdateModuleData();
+	const Bool restartsFlare = data->m_particleSystemName.isEmpty() && data->m_targetParticleSystemName.isNotEmpty();
+	if( m_netSent && sizeDeltaFrames == 0 && !restartsFlare && m_netEnd == m_endPos && ( parent || m_netStart == m_startPos ) )
+		return;
+
+	UnsignedInt life = 0;
+	const Object *obj = draw->getObject();
+	if( obj )
+	{
+		static const NameKeyType key_DeletionUpdate = NAMEKEY( "DeletionUpdate" );
+		DeletionUpdate *deletion = (DeletionUpdate*)obj->findUpdateModule( key_DeletionUpdate );
+		const UnsignedInt now = TheGameLogic->getFrame();
+		if( deletion && deletion->getDieFrame() >= now )
+			life = deletion->getDieFrame() - now + 1;
+	}
+	m_netNeedsStop = life == 0;
+	m_netSent = TRUE;
+	m_netStart = m_startPos;
+	m_netEnd = m_endPos;
+	Net::NetEventBus::captureLaser( draw->getTemplate()->getName().str(), m_parentBoneName.str(), static_cast<uint32_t>( draw->getID() ),
+		parent ? static_cast<uint32_t>( parent->getID() ) : 0u, &m_startPos, &m_endPos, sizeDeltaFrames, life );
+}
+#endif
 
 //-------------------------------------------------------------------------------------------------
 Real LaserUpdate::getTemplateLaserRadius() const

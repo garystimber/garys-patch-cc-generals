@@ -44,6 +44,9 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 
 
@@ -248,5 +251,14 @@ void GrantStealthBehavior::createEmitters()
 			particleSystem->setPosition( getObject()->getPosition() );
 			m_radiusParticleSystemID = particleSystem->getSystemID();
 		}
+#ifdef RTS_HAS_NETCODE
+		// TheSuperHackers @bugfix QA 2026-12-28 Client-only particles made by game logic: send them to the players.
+		if( d->m_radiusParticleSystemTmpl && Net::NetEventBus::isEnabled() )
+		{
+			Coord3D noOffset;	// attached, so it ends with this object
+			noOffset.zero();
+			Net::NetEventBus::captureParticle( d->m_radiusParticleSystemTmpl->getName().str(), &noOffset, static_cast<uint32_t>( getObject()->getID() ), 0u );
+		}
+#endif
 	}
 }

@@ -39,6 +39,7 @@
 #include "Common/FramePacer.h"
 #ifdef RTS_HAS_NETCODE
 #include "GameNetwork/Net/ClientSnapshotApplier.h"
+#include "GameNetwork/Net/NetEventBus.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #endif
 #include "Common/GameAudio.h"
@@ -422,6 +423,9 @@ Drawable::Drawable( const ThingTemplate *thingTemplate, DrawableStatusBits statu
 
 #ifdef DIRTY_CONDITION_FLAGS
 	m_isModelDirty = true;
+#ifdef RTS_HAS_NETCODE
+	m_modelDirtyFrame = TheGameLogic ? TheGameLogic->getFrame() : 0;
+#endif
 #endif
 
 	m_hidden = false;
@@ -677,6 +681,10 @@ Bool Drawable::getProjectileLaunchOffset(WeaponSlotType wslot, Int specificBarre
 //-------------------------------------------------------------------------------------------------
 void Drawable::setAnimationLoopDuration(UnsignedInt numFrames)
 {
+#ifdef RTS_HAS_NETCODE
+	if (Net::NetEventBus::isEnabled() && getObject())
+		Net::NetEventBus::captureAnimTime(static_cast<uint32_t>(getObject()->getID()), Net::AnimTimeKind::LOOP, static_cast<uint32_t>(numFrames));
+#endif
 	for (DrawModule** dm = getDrawModules(); *dm; ++dm)
 	{
 		ObjectDrawInterface* di = (*dm)->getObjectDrawInterface();
@@ -688,6 +696,10 @@ void Drawable::setAnimationLoopDuration(UnsignedInt numFrames)
 //-------------------------------------------------------------------------------------------------
 void Drawable::setAnimationCompletionTime(UnsignedInt numFrames)
 {
+#ifdef RTS_HAS_NETCODE
+	if (Net::NetEventBus::isEnabled() && getObject())
+		Net::NetEventBus::captureAnimTime(static_cast<uint32_t>(getObject()->getID()), Net::AnimTimeKind::COMPLETE, static_cast<uint32_t>(numFrames));
+#endif
 	for (DrawModule** dm = getDrawModules(); *dm; ++dm)
 	{
 		ObjectDrawInterface* di = (*dm)->getObjectDrawInterface();
@@ -700,6 +712,10 @@ void Drawable::setAnimationCompletionTime(UnsignedInt numFrames)
 //-------------------------------------------------------------------------------------------------
 void Drawable::setAnimationFrame( int frame )
 {
+#ifdef RTS_HAS_NETCODE
+	if (Net::NetEventBus::isEnabled() && getObject())
+		Net::NetEventBus::captureAnimTime(static_cast<uint32_t>(getObject()->getID()), Net::AnimTimeKind::FRAME, static_cast<uint32_t>(frame > 0 ? frame : 0));
+#endif
 	for (DrawModule** dm = getDrawModules(); *dm; ++dm)
 	{
 		ObjectDrawInterface* di = (*dm)->getObjectDrawInterface();
@@ -4038,6 +4054,9 @@ void Drawable::clearAndSetModelConditionFlags(const ModelConditionFlags& clr, co
 
 #ifdef DIRTY_CONDITION_FLAGS
 	m_isModelDirty = true;
+#ifdef RTS_HAS_NETCODE
+	m_modelDirtyFrame = TheGameLogic ? TheGameLogic->getFrame() : 0;
+#endif
 #else
 	replaceModelConditionStateInDrawable();
 #endif
@@ -4066,6 +4085,9 @@ void Drawable::replaceModelConditionFlags( const ModelConditionFlags &flags, Boo
 	else
 	{
 		m_isModelDirty = true;
+#ifdef RTS_HAS_NETCODE
+		m_modelDirtyFrame = TheGameLogic ? TheGameLogic->getFrame() : 0;
+#endif
 	}
 #else
 	replaceModelConditionStateInDrawable();

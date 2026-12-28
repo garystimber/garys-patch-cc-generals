@@ -53,6 +53,11 @@ struct FlashPulses {
             if ((mask & ~held) & (1u<<i)) { remaining[i]=1.f/30.f; ++barrel[i]; }
         held=mask;
     }
+    // One shot known from its own event: exact barrel, independent of which ticks were sampled.
+    void shot(int slot, unsigned barrelIdx) {
+        if (slot<0 || slot>=3) return;
+        remaining[slot]=1.f/30.f; barrel[slot]=uint8_t(barrelIdx+1u);
+    }
     void advance(float dt) {
         for (float& left : remaining) if (left>0 && dt>0) left-=dt;
     }
@@ -83,6 +88,12 @@ struct PresentationTrack {
         for (int i=count-1; i>0; --i)
             if (samples[i].frame<=frame) return &samples[i];
         return &samples[0];
+    }
+    // The sample after the one shown at this time, null when it has not arrived yet.
+    const Sample* stateAfter(double frame) const {
+        for (int i=0; i<count; ++i)
+            if (samples[i].frame>frame) return &samples[i];
+        return nullptr;
     }
     // Keep short edges between rendered frames, but never replay old history
     // after a long stall or the first sighting of a proxy.

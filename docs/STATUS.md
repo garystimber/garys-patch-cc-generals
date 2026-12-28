@@ -3,7 +3,7 @@
 > **Rule:** every AI or human working on this repo reads this file first and updates it at the end of every step
 > (a step = anything committed). Commit this file together with the code it describes. See `AGENTS.md`.
 
-Last updated: 2026-12-22 by Claude (replay saving, see "Replays"; before that: 64-bit server works, CPU work, see "64-bit, portability and CPU work"; before that: personal data removed for public release; weapon fire visuals for all units, Protocol v16; end of match: victory/defeat/elimination, Protocol v15; Contra X desktop QA: PASS + HIGH no end-of-match handling, MEDIUM Contra tick spikes; v14 friend ZIP + Debian bundle at 00e057b, 2-PC RDP pause PASS; pause rejoin fix, auto-resume + C1/anims/promotions verified, v14 friend ZIP; C1 client crash fixed + Dota-style match pause, Protocol v14; see "C1 fix + Dota-style match pause"). Previous: 2026-12-16 by Antigravity (real desktop GPU QA Run 3: **16/16 PASS, 0 SKIP, 0 FAIL** on `a545b94` exe / `39c7339` script; see below). Previous: 2026-12-16 by Claude (QA, `2bb50f0`). Branch: `netcode/main`.
+Last updated: 2026-12-28 by Claude (animations, laser beams, sounds and particles compared with the original for every unit and building, see "Client against original"; before that: sonic waves hit lower ground, firing animations no longer dropped, audit of all Contra X units, see "Unit audit"; before that: replay saving, see "Replays"; before that: 64-bit server works, CPU work, see "64-bit, portability and CPU work"; before that: personal data removed for public release; weapon fire visuals for all units, Protocol v16; end of match: victory/defeat/elimination, Protocol v15; Contra X desktop QA: PASS + HIGH no end-of-match handling, MEDIUM Contra tick spikes; v14 friend ZIP + Debian bundle at 00e057b, 2-PC RDP pause PASS; pause rejoin fix, auto-resume + C1/anims/promotions verified, v14 friend ZIP; C1 client crash fixed + Dota-style match pause, Protocol v14; see "C1 fix + Dota-style match pause"). Previous: 2026-12-16 by Antigravity (real desktop GPU QA Run 3: **16/16 PASS, 0 SKIP, 0 FAIL** on `a545b94` exe / `39c7339` script; see below). Previous: 2026-12-16 by Claude (QA, `2bb50f0`). Branch: `netcode/main`.
 
 **Roles from 2026-12-14:** CTO (Claude) = specs, review, acceptance. CTO2 (ChatGPT) = completed WO-4 mod hash & tunnel guard (`4d7308f`). Antigravity = takeover for Protocol v13 (Rally Points, all Contra X / Vanilla General's abilities & vision replication, Debian `amd64` Docker Compose headless server + GUI VDS control). Work queue: `docs/CTO2_WORK_ORDERS.md`.
 
@@ -569,6 +569,50 @@ Easy AI 15 units / 4 lost / 6 buildings / 300 supplies, Workshop 4 destroyed; pr
 
 **Still open:** rare particle modules (Particle Uplink,
 Firestorm, WaveGuide, FlightDeck).
+
+## Client against original: animations, beams, sounds, particles (Claude, 2026-12-28)
+Method: the same spawn/attack/damage orders go to our dedicated server + client and to a single-player match in the same test
+build; model states, animations and (new test command `fx.sum`) every created laser, sound and particle system are compared.
+Test builds only, nothing of it ships.
+
+Found and fixed:
+- **No laser beam was ever drawn on a client** (reported for the Saturn, SupW superunit; true for all 170 Contra laser weapons,
+  targeting lasers and the particle cannon). Beams now travel as FX events (`LZ!`, `LS!`, `LD!`, `LZ-`, see `NetEventBus.h`).
+- **Endless sounds** (turret motors, spraying, jammers, hacking and building loops) were dropped; now started and stopped by the server.
+- **Particles made by game logic and never sent:** missile exhaust set by the weapon, neutron missiles, debris smoke trails,
+  particle cannon flares, GPS scrambler, firestorm, leaflets, Spectre gunship ground dust. Bomb trucks and death weapons showed no explosion.
+- **Reload pose:** the server says whether a shot empties the clip (Demolisher, Attack Dozer animations were cut).
+- **Wrong rest pose:** whether a state without animation keeps the last frame depends on what the game logic looked at; the server
+  now names those states once (`MS!`, `W3DModelDraw::sendLogicSaw`). An ICBM launcher that had fired stopped with its missile up.
+- Joined games use the player's own Options.ini.
+
+Results (same = same model states on client and server; animations compared with the original):
+| Set | Result |
+|---|---|
+| Contra buildings: build, damage, sell | 1217/1217, no animation difference |
+| Contra units: move, damage, die | all same, except about 100 units late by a moment in the first run while models loaded; 500/500 twice on repeat |
+| Contra attacks | 759-762 of 774; rest are one-tick differences and the Angry Mob |
+| Without Contra: units / buildings | 1143/1143 and 626/626 |
+
+Known leftovers: ambulances (Boss, SupW Medic) hold another still frame while damaged; random idle and death variants differ by
+chance. Not checked: 12 special abilities that refused the test order; GPS scrambler, firestorm, leaflet and Spectre effects are
+fixed in code but were not looked at. `AmericaAircraftCarrier` (campaign prop) crashes on land, in the original path too.
+Release builds, 4 players on Twilight Flame with Contra, 20000 ticks: 0 hash mismatches on 32 and 64 bit, all events together about
+1.7 KB/s per client, server tick 3 ms on average. Replays play back without a CRC mismatch (without the mod they fail, as they must).
+
+## Unit audit: aiming down, firing animations (Claude, 2026-12-28)
+Reported: sound tanks and their base defence never hit lower targets; infantry "stops and lags" in fights.
+- **Sonic Centurion / Sonic Turret.** `MissileAIUpdate` only tilted a launch upwards. Straight-flying projectiles (no target
+  following, turn rate <= 2 deg/s) are now tilted down as well and level out past the target. This is original-engine behaviour
+  changed on purpose (server side). Down a 40-50 unit cliff: 0 -> about 90 % of the flat-ground damage.
+- **Lost firing animations.** The FIRING model state lasts one tick, snapshots go out every second tick. The client now shows it
+  from the WEAPON_FIRE event (`ClientSnapshotApplier::showShot`). New bit 12 `active` in `packWeaponFire`: only the selected weapon
+  poses, not auras or point defence. Protocol stays 16; with an older server the client falls back to the old flags.
+- **Animation lengths** set by game logic (pre-attack, hacking, unpacking) reach clients as FX events named `AT!`.
+  Covered by code and by the pre-attack units in the audit; hacking/unpacking not looked at by eye.
+- **Crash fixed:** `W3DModelDraw::handleWeaponFireFX` wrote past the recoil list (seen three times in a replay window).
+- **Audit:** 782 armed of 1219 templates, table in `docs/CONTRA_UNIT_INVENTORY.md`. Units without Contra: see the section above.
+- Replays recorded before this version can go out of sync if sonic weapons were used.
 
 ## Replays (Claude, 2026-12-22)
 **What players get.** Every match is saved automatically to the original folder

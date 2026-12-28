@@ -57,7 +57,11 @@ OptionPreferences::~OptionPreferences()
 
 Bool OptionPreferences::loadFromIniFile()
 {
-	if (rts::ClientInstance::getInstanceId() > 1u)
+	// TheSuperHackers @bugfix A game that joined a server is never the first instance (see parseConnect), but it is
+	// the player's own game and must use the player's own settings: otherwise it runs at low detail, without
+	// scaffolds and other extra animations.
+	const Bool isPlayersGame = TheGlobalData != nullptr && !TheGlobalData->m_headless && TheGlobalData->m_connectAddr.isNotEmpty();
+	if (rts::ClientInstance::getInstanceId() > 1u && !isPlayersGame)
 	{
 		AsciiString fname;
 		fname.format("Options_Instance%.2u.ini", rts::ClientInstance::getInstanceId());

@@ -49,6 +49,9 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
 #include "GameClient/ParticleSys.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/NetEventBus.h"
+#endif
 
 const Real BIGNUM = 99999.0f;
 
@@ -160,6 +163,10 @@ void MissileAIUpdate::onDelete()
 //-------------------------------------------------------------------------------------------------
 void MissileAIUpdate::tossExhaust()
 {
+#ifdef RTS_HAS_NETCODE
+	if (m_exhaustSysTmpl != nullptr && Net::NetEventBus::isEnabled())
+		Net::NetEventBus::captureParticleStop(static_cast<uint32_t>(getObject()->getID()));
+#endif
 	if (m_exhaustID != INVALID_PARTICLE_SYSTEM_ID)
 	{
 		TheParticleSystemManager->destroyParticleSystemByID(m_exhaustID);
@@ -204,6 +211,24 @@ void MissileAIUpdate::projectileLaunchAtObjectOrPosition(
 
 #define APPROACH_HEIGHT 10.0f
 
+#ifdef RTS_HAS_NETCODE
+// TheSuperHackers @bugfix QA 2026-12-28 Projectiles that fly straight on (Contra X sonic waves: they do not follow the
+// target and turn one degree per second) were only ever aimed upwards. From high ground they passed
+// over everything below. Tilt them down by the ground drop, so that they pass the target as low as on flat ground.
+static Bool fliesStraight(const MissileAIUpdateModuleData* d, const Locomotor* loco)
+{
+#ifdef RTS_TEST_API
+	// QA A/B runs: 1 = the original aiming.
+	static const Bool originalAim = getenv("ZH_QA_ORIGINAL_AIM") != nullptr;
+	if (originalAim)
+		return FALSE;
+#endif
+	const Real STRAIGHT_TURN_RATE = 2.0f * PI / 180.0f / LOGICFRAMES_PER_SECOND;
+	return !d->m_tryToFollowTarget && d->m_lockDistance <= 0.0f && loco &&
+		loco->getTemplateTurnRate() <= STRAIGHT_TURN_RATE;
+}
+#endif
+
 //-------------------------------------------------------------------------------------------------
 // The actual firing of the missile once setup.
 //-------------------------------------------------------------------------------------------------
@@ -244,6 +269,20 @@ void MissileAIUpdate::projectileFireAtObjectOrPosition( const Object *victim, co
 	dir.Normalize();
 	dir.Z += 2*zFactor;
 	dir.Normalize();
+#ifdef RTS_HAS_NETCODE
+	if (fliesStraight(d, getCurLocomotor()))
+	{
+		const Object* launcher = TheGameLogic->findObjectByID(m_launcherID);
+		const Real drop = launcher ? launcher->getPosition()->z - TheTerrainLogic->getGroundHeight(victimPos->x, victimPos->y) : 0.0f;
+		const Real flat = WWMath::Sqrt(sqr(dir.X) + sqr(dir.Y));
+		const Real wantedZ = -flat * drop / xyDist;
+		if (drop > 2.0f && flat > 0.01f && dir.Z > wantedZ)
+		{
+			dir.Z = wantedZ;
+			dir.Normalize();
+		}
+	}
+#endif
 	PhysicsBehavior* physics = getObject()->getPhysics();
 	if (physics && initialVelToUse > 0)
 	{
@@ -487,6 +526,15 @@ void MissileAIUpdate::doIgnitionState()
 	if (m_exhaustSysTmpl != nullptr)
 	{
 		m_exhaustID = TheParticleSystemManager->createAttachedParticleSystemID(m_exhaustSysTmpl, getObject());
+#ifdef RTS_HAS_NETCODE
+		// TheSuperHackers @bugfix QA 2026-12-28 Client-only particles made by game logic: send them to the players.
+		if (Net::NetEventBus::isEnabled())
+		{
+			Coord3D noOffset;
+			noOffset.zero();
+			Net::NetEventBus::captureParticle(m_exhaustSysTmpl->getName().str(), &noOffset, static_cast<uint32_t>(getObject()->getID()), 0u, true);
+		}
+#endif
 	}
 
 	// arm the missile's "warhead"
@@ -503,6 +551,27 @@ void MissileAIUpdate::doAttackState(Bool turnOK)
 	Locomotor* curLoco = getCurLocomotor();
 
 	const MissileAIUpdateModuleData* d = getMissileAIUpdateModuleData();
+#ifdef RTS_HAS_NETCODE
+	// Past the target a wave that was tilted down goes on level, as it does on flat ground, instead of into the earth.
+	PhysicsBehavior* physics = getObject()->getPhysics();
+	if (physics && fliesStraight(d, curLoco))
+	{
+		const Real STEEP = 0.06f;	// a level wave sinks less than this by itself
+		const Coord3D* vel = physics->getVelocity();
+		const Coord3D* pos = getObject()->getPosition();
+		const Real flat = WWMath::Sqrt(sqr(vel->x) + sqr(vel->y));
+		if (vel->z < -STEEP * flat &&
+			(m_originalTargetPos.x - pos->x) * vel->x + (m_originalTargetPos.y - pos->y) * vel->y <= 0.0f)
+		{
+			Vector3 level(vel->x, vel->y, 0.0f);
+			level.Normalize();
+			Matrix3D xform;
+			xform.buildTransformMatrix(Vector3(pos->x, pos->y, pos->z), level);
+			physics->scrubVelocityZ(0.0f);
+			getObject()->setTransformMatrix(&xform);
+		}
+	}
+#endif
 	if (TheGameLogic->getFrame() >= m_fuelExpirationDate)
 	{
 		if( d->m_detonateOnNoFuel )

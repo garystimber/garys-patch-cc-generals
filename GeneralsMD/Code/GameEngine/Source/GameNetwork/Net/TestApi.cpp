@@ -71,6 +71,11 @@
 #include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameNetwork/Net/ClientSnapshotApplier.h"
 #include "GameNetwork/Net/NetClient.h"
+#include "Common/CRCDebug.h"
+#include "Common/BuildAssistant.h"
+#include "GameLogic/Module/CreateModule.h"
+#include "GameLogic/Module/ProductionUpdate.h"
+#include "GameClient/ControlBar.h"
 
 #include <algorithm>
 #include <cctype>
@@ -87,12 +92,16 @@
 
 // Defined in Win32Mouse.cpp (keeps GameEngineDevice headers out of z_gameengine).
 extern bool testApiInjectWin32MouseEvent(unsigned int msg, unsigned int wParam, long lParam, unsigned long time);
+extern Bool Net_QaAnimInfo(const Drawable* draw, Int part, const char*& anim, Real& frame, Int& total, Int& mode); // W3DModelDraw.cpp
 
 namespace Net
 {
 
 // Sentinel checked by scripts/make-friend-package.ps1 to guarantee RTS_TEST_API is never shipped.
 static const char* const kTestApiBuildMarker = "ZH_TEST_API_BUILD_ENABLED";
+
+// Every particle system ("P:"), laser beam ("L:") and sound ("A:") this window made, by name (fx.sum).
+static std::map<std::string, unsigned> g_qaEffects;
 
 namespace
 {
@@ -686,6 +695,160 @@ const char* wsCategory(const ThingTemplate* t)
 	return "other";
 }
 
+std::vector<std::string> g_wsTrace;
+bool g_wsTraceOn = false;
+
+void wsTraceTick()
+{
+	if (!g_wsTraceOn || !TheGameLogic || !TheTerrainLogic || g_wsTrace.size() > 40000) return;
+	for (const Object* o = TheGameLogic->getFirstObject(); o; o = o->getNextObject())
+	{
+		if (!o->isKindOf(KINDOF_PROJECTILE) || o->isDestroyed()) continue;
+		const Coord3D* p = o->getPosition();
+		std::ostringstream os;
+		os << "[" << TheGameLogic->getFrame() << "," << static_cast<uint32_t>(o->getID()) << "," << jsonEscape(o->getTemplate()->getName().str())
+		   << "," << p->x << "," << p->y << "," << p->z << "," << TheTerrainLogic->getGroundHeight(p->x, p->y) << "]";
+		g_wsTrace.push_back(os.str());
+	}
+}
+
+std::set<uint32_t> g_animIds;
+std::vector<std::string> g_animTrace;
+bool g_animSumOn = false;
+struct FlagStat { float ticks = 0; int rises = 0; bool on = false; };
+struct AnimStat { int starts = 0; float ticks = 0, last = 0; };
+struct AnimSum { int frames = 0, shots = 0, fire[5] = {}, slide = 0, treadmill = 0, lastFire = 0; double x = 0, y = 0; float lastFrame[12] = {}; std::string lastAnim[12]; std::map<std::string, AnimStat> anims; std::map<int, FlagStat> flags; double lastTime = -1; };
+std::map<uint32_t, AnimSum> g_animSum;
+
+// ws.audit: shooter\/target pairs, both healed every tick; counts the shots and the damage that comes from that very shooter.
+struct AuditPair { uint32_t shooter = 0, target = 0, lastHit = 0; int shots = 0, hits = 0; float damage = 0, x = 0, y = 0; bool shooterDied = false, targetDied = false; };
+std::vector<AuditPair> g_audit;
+bool g_auditHeal = true;
+
+// ws.build: buildings going up without a dozer; same steps as DozerActionDoActionState, in a fixed number of ticks.
+std::map<uint32_t, float> g_building; // id -> percent per tick
+
+void auditTick()
+{
+	if (!TheGameLogic) return;
+	for (auto it = g_building.begin(); it != g_building.end();)
+	{
+		Object* o = TheGameLogic->findObjectByID(static_cast<ObjectID>(it->first));
+		if (!o) { it = g_building.erase(it); continue; }
+		o->clearAndSetModelConditionFlags(MAKE_MODELCONDITION_MASK(MODELCONDITION_AWAITING_CONSTRUCTION),
+			MAKE_MODELCONDITION_MASK2(MODELCONDITION_PARTIALLY_CONSTRUCTED, MODELCONDITION_ACTIVELY_BEING_CONSTRUCTED));
+		o->setConstructionPercent(o->getConstructionPercent() + it->second);
+		if (o->getConstructionPercent() < 100.0f) { ++it; continue; }
+		o->clearStatus(MAKE_OBJECT_STATUS_MASK(OBJECT_STATUS_UNDER_CONSTRUCTION));
+		o->clearModelConditionFlags(MAKE_MODELCONDITION_MASK3(MODELCONDITION_AWAITING_CONSTRUCTION, MODELCONDITION_PARTIALLY_CONSTRUCTED, MODELCONDITION_ACTIVELY_BEING_CONSTRUCTED));
+		o->setConstructionPercent(CONSTRUCTION_COMPLETE);
+		o->getBodyModule()->evaluateVisualCondition();
+		o->getControllingPlayer()->onStructureConstructionComplete(nullptr, o, FALSE);
+		for (BehaviorModule** m = o->getBehaviorModules(); *m; ++m)
+			if (CreateModuleInterface* create = (*m)->getCreate()) create->onBuildComplete();
+		o->updateUpgradeModules();
+		it = g_building.erase(it);
+	}
+	const UnsignedInt now = TheGameLogic->getFrame();
+	for (AuditPair& a : g_audit)
+	{
+		Object* s = TheGameLogic->findObjectByID(static_cast<ObjectID>(a.shooter));
+		Object* t = TheGameLogic->findObjectByID(static_cast<ObjectID>(a.target));
+		if (!s || s->isEffectivelyDead()) a.shooterDied = true;
+		else
+		{
+			for (int w = 0; w < WEAPONSLOT_COUNT; ++w)
+				if (const Weapon* weapon = s->getWeaponInWeaponSlot(static_cast<WeaponSlotType>(w)))
+					if (weapon->getLastShotFrame() != 0 && weapon->getLastShotFrame() == now - 1) ++a.shots;
+			a.x = s->getPosition()->x; a.y = s->getPosition()->y;
+			if (BodyModuleInterface* b = g_auditHeal ? s->getBodyModule() : nullptr) b->internalChangeHealth(b->getMaxHealth() - b->getHealth());
+		}
+		if (!t) { a.targetDied = true; continue; }
+		BodyModuleInterface* b = t->getBodyModule();
+		if (!b) continue;
+		const UnsignedInt* stamp = b->getLastDamageTimestamp();
+		if (stamp && *stamp != a.lastHit)
+		{
+			a.lastHit = *stamp;
+			const DamageInfo* d = b->getLastDamageInfo();
+			uint32_t src = d ? static_cast<uint32_t>(d->in.m_sourceID) : 0u;
+			for (int hop = 0; hop < 4 && src != 0u && src != a.shooter; ++hop)
+			{
+				const Object* so = TheGameLogic->findObjectByID(static_cast<ObjectID>(src));
+				src = so ? static_cast<uint32_t>(so->getProducerID()) : 0u;
+			}
+			if (src == a.shooter && src != 0u) { ++a.hits; a.damage += d->out.m_actualDamageDealt; }
+		}
+		if (t->isEffectivelyDead()) a.targetDied = true;
+		else b->internalChangeHealth(b->getMaxHealth() - b->getHealth());
+	}
+}
+
+// anim.trace: one row per rendered frame (server: per tick) and unit:
+// [frame, id, x, y, yaw, fire, moving, attacking, animName, animFrame, animFrames, mode]; fire: 0 none, 1 firing, 2 between, 3 reloading, 4 pre-attack.
+void animTraceTick()
+{
+	if (g_animIds.empty() || !TheGameLogic || g_animTrace.size() > 60000) return;
+	const bool netClient = TheGlobalData->m_connectAddr.isNotEmpty();
+	auto& applier = ClientSnapshotApplier::instance();
+	for (uint32_t id : g_animIds)
+	{
+		const Object* o = TheGameLogic->findObjectByID(static_cast<ObjectID>(id));
+		const Drawable* d = o ? o->getDrawable() : nullptr;
+		if (!d) continue;
+		RenderPose pose{ o->getPosition()->x, o->getPosition()->y, o->getPosition()->z, o->getOrientation() }, rate{};
+		if (netClient) applier.renderPose(id, pose, rate);
+		const ModelConditionFlags& mc = d->getModelConditionFlags();
+		int fire = 0;
+		if (mc.test(MODELCONDITION_FIRING_A) || mc.test(MODELCONDITION_FIRING_B) || mc.test(MODELCONDITION_FIRING_C)) fire = 1;
+		else if (mc.test(MODELCONDITION_BETWEEN_FIRING_SHOTS_A) || mc.test(MODELCONDITION_BETWEEN_FIRING_SHOTS_B) || mc.test(MODELCONDITION_BETWEEN_FIRING_SHOTS_C)) fire = 2;
+		else if (mc.test(MODELCONDITION_RELOADING_A) || mc.test(MODELCONDITION_RELOADING_B) || mc.test(MODELCONDITION_RELOADING_C)) fire = 3;
+		else if (mc.test(MODELCONDITION_PREATTACK_A) || mc.test(MODELCONDITION_PREATTACK_B) || mc.test(MODELCONDITION_PREATTACK_C)) fire = 4;
+		const char* anim = ""; Real frame = 0; Int total = 0, mode = -1;
+		if (!TheGlobalData->m_headless) Net_QaAnimInfo(d, 0, anim, frame, total, mode);
+		if (g_animSumOn)
+		{
+			AnimSum& s = g_animSum[id];
+			const double time = netClient ? applier.renderFrame() : static_cast<double>(TheGameLogic->getFrame());
+			const float dt = s.lastTime < 0 ? 0.0f : static_cast<float>(time - s.lastTime);
+			s.lastTime = time;
+			for (int bit = 0; bit < MODELCONDITION_COUNT; ++bit)
+			{
+				const bool on = mc.test(static_cast<ModelConditionFlagType>(bit));
+				if (!on && s.flags.find(bit) == s.flags.end()) continue;
+				FlagStat& fs = s.flags[bit];
+				if (fs.on) fs.ticks += dt;
+				if (on && !fs.on) ++fs.rises;
+				fs.on = on;
+			}
+			const double moved = std::hypot(pose.x - s.x, pose.y - s.y);
+			const bool moving = mc.test(MODELCONDITION_MOVING);
+			if (s.frames++ > 0) { if (moving && moved < 0.001) ++s.treadmill; if (!moving && moved > 0.05) ++s.slide; }
+			s.x = pose.x; s.y = pose.y;
+			++s.fire[fire];
+			if (fire == 1 && s.lastFire != 1) ++s.shots;
+			s.lastFire = fire;
+			for (int part = 0; part < 12 && !TheGlobalData->m_headless; ++part)
+			{
+				anim = ""; frame = 0;
+				const Bool found = Net_QaAnimInfo(d, part, anim, frame, total, mode); // 2 = the part has no animation now
+				if (!found) break;
+				if (found == 2) { s.lastAnim[part].clear(); continue; }
+				AnimStat& as = s.anims[anim];
+				if (s.lastAnim[part] != anim || frame < s.lastFrame[part] - 0.3f) ++as.starts;
+				as.ticks += dt; as.last = std::max(as.last, static_cast<float>(frame));
+				s.lastAnim[part] = anim; s.lastFrame[part] = frame;
+			}
+			continue;
+		}
+		std::ostringstream os;
+		os << "[" << (netClient ? applier.renderFrame() : static_cast<double>(TheGameLogic->getFrame())) << "," << id << "," << pose.x << "," << pose.y << "," << pose.yaw
+		   << "," << fire << "," << (mc.test(MODELCONDITION_MOVING) ? 1 : 0) << "," << (o->testStatus(OBJECT_STATUS_IS_ATTACKING) ? 1 : 0)
+		   << "," << jsonEscape(anim) << "," << frame << "," << total << "," << mode << "]";
+		g_animTrace.push_back(os.str());
+	}
+}
+
 bool workshopCommand(const std::string& cmd, const JVal& args, std::ostringstream& os, std::string& err)
 {
 	if (!TheGameLogic || !TheThingFactory) { err = "game not running"; return false; }
@@ -780,6 +943,15 @@ bool workshopCommand(const std::string& cmd, const JVal& args, std::ostringstrea
 			AIUpdateInterface* ai = o->getAIUpdateInterface();
 			if (!ai) continue;
 			if (action == "move") ai->aiMoveToPosition(&pos, CMD_FROM_SCRIPT);
+			else if (action == "moveby")
+			{
+				Coord3D to = *o->getPosition();
+				to.x += static_cast<Real>(args.num("dx")); to.y += static_cast<Real>(args.num("dy"));
+				to.z = TheTerrainLogic->getGroundHeight(to.x, to.y);
+				ai->aiMoveToPosition(&to, CMD_FROM_SCRIPT);
+			}
+			else if (action == "hack") ai->aiHackInternet(CMD_FROM_SCRIPT);
+			else if (action == "evacuate") ai->aiEvacuate(FALSE, CMD_FROM_SCRIPT);
 			else if (action == "attack" && target) ai->aiAttackObject(target, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
 			else if (action == "forceattack" && target) ai->aiForceAttackObject(target, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
 			else if (action == "attackpos") ai->aiAttackPosition(&pos, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
@@ -790,6 +962,69 @@ bool workshopCommand(const std::string& cmd, const JVal& args, std::ostringstrea
 			++ordered;
 		}
 		os << "{\"ordered\":" << ordered << "}";
+		return true;
+	}
+
+	// ws.powers {ids|id} - special powers / abilities each object has.
+	if (cmd == "ws.powers")
+	{
+		os << "[";
+		bool first = true;
+		for (Object* o : wsObjects(args))
+		{
+			os << (first ? "" : ",") << "{\"id\":" << o->getID() << ",\"powers\":[";
+			first = false;
+			bool firstPower = true;
+			for (BehaviorModule** m = o->getBehaviorModules(); m && *m; ++m)
+				if (SpecialPowerModuleInterface* p = (*m)->getSpecialPower())
+				{
+					os << (firstPower ? "" : ",") << jsonEscape(p->getPowerName().str());
+					firstPower = false;
+				}
+			os << "]}";
+		}
+		os << "]";
+		return true;
+	}
+
+	// ws.sell {ids} - sell buildings; ws.produce {ids, upgrades?} - queue the quickest unit (or upgrade) of each one's command set.
+	if (cmd == "ws.sell")
+	{
+		int n = 0;
+		for (Object* o : wsObjects(args)) if (o->isKindOf(KINDOF_STRUCTURE)) { TheBuildAssistant->sellObject(o); ++n; }
+		os << "{\"sold\":" << n << "}";
+		return true;
+	}
+	if (cmd == "ws.produce")
+	{
+		const bool upgrades = args.flag("upgrades");
+		os << "[";
+		bool first = true;
+		for (Object* o : wsObjects(args))
+		{
+			ProductionUpdateInterface* pu = o->getProductionUpdateInterface();
+			const CommandSet* set = pu ? TheControlBar->findCommandSet(o->getCommandSetString()) : nullptr;
+			if (!set) continue;
+			const ThingTemplate* best = nullptr; const UpgradeTemplate* up = nullptr; Int bestTime = 0;
+			for (Int i = 0; i < MAX_COMMANDS_PER_SET; ++i)
+			{
+				const CommandButton* b = set->getCommandButton(i);
+				if (!b) continue;
+				if (!upgrades && b->getCommandType() == GUI_COMMAND_UNIT_BUILD && b->getThingTemplate())
+				{
+					const Int t = b->getThingTemplate()->calcTimeToBuild(o->getControllingPlayer());
+					if (!best || t < bestTime) { best = b->getThingTemplate(); bestTime = t; }
+				}
+				if (upgrades && !up && (b->getCommandType() == GUI_COMMAND_OBJECT_UPGRADE || b->getCommandType() == GUI_COMMAND_PLAYER_UPGRADE)) up = b->getUpgradeTemplate();
+			}
+			bool ok = false;
+			if (best) ok = pu->queueCreateUnit(best, pu->requestUniqueUnitID());
+			else if (up && up->getUpgradeType() == UPGRADE_TYPE_OBJECT) { o->giveUpgrade(up); ok = true; }
+			else if (up) { o->getControllingPlayer()->addUpgrade(up, UPGRADE_STATUS_COMPLETE); ok = true; }
+			os << (first ? "" : ",") << "{\"id\":" << o->getID() << ",\"what\":" << jsonEscape(best ? best->getName().str() : up ? up->getUpgradeName().str() : "") << ",\"ticks\":" << bestTime << ",\"ok\":" << (ok ? "true" : "false") << "}";
+			first = false;
+		}
+		os << "]";
 		return true;
 	}
 
@@ -887,6 +1122,123 @@ bool workshopCommand(const std::string& cmd, const JVal& args, std::ostringstrea
 			}
 		}
 		os << "{\"removed\":" << n << "}";
+		return true;
+	}
+
+	// ws.heights {x0,y0,step,nx,ny} - ground heights as rows (find cliffs for firing tests); also returns the map extent.
+	if (cmd == "ws.heights")
+	{
+		const double x0 = args.num("x0"), y0 = args.num("y0"), step = args.num("step", 50.0);
+		const int nx = std::max(1, std::min(200, args.i32("nx", 40))), ny = std::max(1, std::min(200, args.i32("ny", 40)));
+		Region3D ext;
+		TheTerrainLogic->getExtent(&ext);
+		os << "{\"extent\":[" << ext.lo.x << "," << ext.lo.y << "," << ext.hi.x << "," << ext.hi.y << "],\"rows\":[";
+		for (int j = 0; j < ny; ++j)
+		{
+			os << (j ? ",[" : "[");
+			for (int i = 0; i < nx; ++i)
+				os << (i ? "," : "") << static_cast<int>(TheTerrainLogic->getGroundHeight(static_cast<Real>(x0 + i * step), static_cast<Real>(y0 + j * step)));
+			os << "]";
+		}
+		os << "]}";
+		return true;
+	}
+
+	// ws.trace {on} - record every projectile's position on every tick; ws.traceGet returns [frame,id,template,x,y,z,ground].
+	if (cmd == "ws.trace")
+	{
+		g_wsTrace.clear();
+		g_wsTraceOn = args.flag("on", true);
+		os << "{\"on\":" << (g_wsTraceOn ? "true" : "false") << "}";
+		return true;
+	}
+	if (cmd == "ws.traceGet")
+	{
+		os << "[";
+		bool first = true;
+		for (const std::string& row : g_wsTrace) { os << (first ? "" : ",") << row; first = false; }
+		os << "]";
+		return true;
+	}
+
+	// ws.auditSpawn {owner, enemy, pairs:[[template,x,y,angle,targetTemplate,tx,ty],...]} - spawn all pairs in one tick, order the
+	// attacks and watch them. Returns the shooter ids (0 = no such template) and whether each has a weapon.
+	if (cmd == "ws.auditSpawn")
+	{
+		if (!args.flag("append")) g_audit.clear();
+		const bool attack = args.flag("attack", true);
+		const int buildTicks = args.i32("build", 0);
+		g_auditHeal = attack;
+		Player* owner = wsPlayer(args.i32("owner", 2)); Player* enemy = wsPlayer(args.i32("enemy", 3));
+		const JVal* list = args.get("pairs");
+		if (!owner || !enemy || !list || list->type != JVal::Array) { err = "owner, enemy and pairs are needed"; return false; }
+		auto make = [buildTicks](const std::string& name, Player* p, double x, double y, double angle) -> Object* {
+			const ThingTemplate* t = TheThingFactory->findTemplate(AsciiString(name.c_str()), FALSE);
+			const bool raise = buildTicks > 0 && t && t->isKindOf(KINDOF_STRUCTURE);
+			ObjectStatusMaskType status;
+			if (raise) status = MAKE_OBJECT_STATUS_MASK(OBJECT_STATUS_UNDER_CONSTRUCTION);
+			Object* o = t ? TheThingFactory->newObject(t, p->getDefaultTeam(), status) : nullptr;
+			if (!o) return nullptr;
+			Coord3D pos; pos.x = static_cast<Real>(x); pos.y = static_cast<Real>(y); pos.z = TheTerrainLogic->getGroundHeight(pos.x, pos.y);
+			o->setOrientation(static_cast<Real>(angle));
+			o->setPosition(&pos);
+			if (o->isKindOf(KINDOF_STRUCTURE)) TheAI->pathfinder()->addObjectToPathfindMap(o);
+			if (raise)
+			{
+				o->setConstructionPercent(0.0f);
+				o->clearAndSetModelConditionFlags(MAKE_MODELCONDITION_MASK2(MODELCONDITION_PARTIALLY_CONSTRUCTED, MODELCONDITION_ACTIVELY_BEING_CONSTRUCTED),
+					MAKE_MODELCONDITION_MASK(MODELCONDITION_AWAITING_CONSTRUCTION));
+				g_building[o->getID()] = 100.0f / buildTicks;
+			}
+			return o;
+		};
+		os << "[";
+		for (size_t i = 0; i < list->arr.size(); ++i)
+		{
+			const std::vector<JVal>& r = list->arr[i].arr;
+			if (r.size() != 7) { err = "each pair needs 7 values"; return false; }
+			Object* s = make(r[0].s, owner, r[1].n, r[2].n, r[3].n);
+			Object* t = make(r[4].s, enemy, r[5].n, r[6].n, r[3].n + 3.14159);
+			AuditPair a; a.shooter = s ? s->getID() : 0u; a.target = t ? t->getID() : 0u;
+			g_audit.push_back(a);
+			if (attack && s && t && s->getAIUpdateInterface()) s->getAIUpdateInterface()->aiForceAttackObject(t, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
+			os << (i ? "," : "") << "{\"id\":" << a.shooter << ",\"target\":" << a.target << ",\"weapon\":" << (s && s->hasAnyWeapon() ? 1 : 0) << ",\"ai\":" << (s && s->getAIUpdateInterface() ? 1 : 0) << "}";
+		}
+		os << "]";
+		return true;
+	}
+	// ws.auditClear - destroy every pair without death effects.
+	if (cmd == "ws.auditClear")
+	{
+		for (const AuditPair& a : g_audit)
+			for (uint32_t id : { a.shooter, a.target })
+				if (Object* o = TheGameLogic->findObjectByID(static_cast<ObjectID>(id))) TheGameLogic->destroyObject(o);
+		g_audit.clear();
+		os << "{}";
+		return true;
+	}
+
+	// ws.audit {shooters:[],targets:[]} - watch pairs (same order); ws.auditGet returns one row per pair.
+	if (cmd == "ws.audit")
+	{
+		g_audit.clear();
+		const JVal* s = args.get("shooters"); const JVal* t = args.get("targets");
+		if (!s || !t || s->type != JVal::Array || t->type != JVal::Array || s->arr.size() != t->arr.size()) { err = "shooters and targets must be arrays of the same size"; return false; }
+		for (size_t i = 0; i < s->arr.size(); ++i) { AuditPair a; a.shooter = static_cast<uint32_t>(s->arr[i].n); a.target = static_cast<uint32_t>(t->arr[i].n); g_audit.push_back(a); }
+		os << "{\"pairs\":" << g_audit.size() << "}";
+		return true;
+	}
+	if (cmd == "ws.auditGet")
+	{
+		os << "{\"frame\":" << TheGameLogic->getFrame() << ",\"rows\":[";
+		bool first = true;
+		for (const AuditPair& a : g_audit)
+		{
+			os << (first ? "" : ",") << "{\"shooter\":" << a.shooter << ",\"shots\":" << a.shots << ",\"hits\":" << a.hits << ",\"damage\":" << a.damage << ",\"x\":" << a.x << ",\"y\":" << a.y
+			   << ",\"shooterDied\":" << (a.shooterDied ? "true" : "false") << ",\"targetDied\":" << (a.targetDied ? "true" : "false") << "}";
+			first = false;
+		}
+		os << "]}";
 		return true;
 	}
 
@@ -1475,7 +1827,7 @@ struct TestApi::Impl
 			pw.id = id;
 			pw.kind = PendingWait::Screenshot;
 			pw.wantPath = args.str("path", "");
-			pw.scanDir = TheGlobalData->getPath_UserData().str();
+			pw.scanDir = std::string(TheGlobalData->getPath_UserData().str()) + "Screenshots";
 			pw.beforeFiles = listPngFiles(pw.scanDir);
 			pw.deadlineMs = nowWallMs() + 5000u;
 			TheMessageStream->appendMessage(GameMessage::MSG_META_TAKE_SCREENSHOT_PNG);
@@ -1571,13 +1923,64 @@ struct TestApi::Impl
 		// animations, particles and status looks can be checked on the clients (scripts/workshop.ps1). QA builds only.
 		if (cmd.compare(0, 3, "ws.") == 0)
 		{
-			if (!serverMode) { enqueueReply(sock, buildReply(id, false, "", "workshop commands run on the dedicated server")); return; }
+			if (TheGlobalData->m_connectAddr.isNotEmpty()) { enqueueReply(sock, buildReply(id, false, "", "workshop commands run on the dedicated server or in single player")); return; }
+			TheDebugIgnoreReplaySyncErrors = TRUE; // spawned units are not in a replay; do not pause on the mismatch
 			std::string err;
 			std::ostringstream os;
 			if (workshopCommand(cmd, args, os, err))
 				enqueueReply(sock, buildReply(id, true, os.str()));
 			else
 				enqueueReply(sock, buildReply(id, false, "", err.c_str()));
+			return;
+		}
+
+		if (cmd == "anim.trace")
+		{
+			g_animTrace.clear();
+			g_animIds.clear();
+			g_animSum.clear();
+			g_animSumOn = args.flag("sum");
+			if (const JVal* ids = args.get("ids")) if (ids->type == JVal::Array) for (const JVal& v : ids->arr) g_animIds.insert(static_cast<uint32_t>(v.n));
+			enqueueReply(sock, buildReply(id, true, "{}"));
+			return;
+		}
+		if (cmd == "fx.sum")
+		{
+			std::ostringstream os;
+			os << "{\"list\":\"";
+			for (const auto& e : g_qaEffects) os << e.first << "=" << e.second << " ";
+			os << "\"}";
+			g_qaEffects.clear();
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "anim.sum")
+		{
+			std::ostringstream os;
+			os << "[";
+			bool first = true;
+			for (const auto& e : g_animSum)
+			{
+				const AnimSum& s = e.second;
+				os << (first ? "" : ",") << "{\"id\":" << e.first << ",\"frames\":" << s.frames << ",\"shots\":" << s.shots << ",\"fire\":[" << s.fire[0] << "," << s.fire[1] << "," << s.fire[2] << "," << s.fire[3] << "," << s.fire[4]
+				   << "],\"slide\":" << s.slide << ",\"treadmill\":" << s.treadmill << ",\"anims\":\"";
+				for (const auto& a : s.anims) os << (a.first.empty() ? "-" : a.first) << ":" << a.second.starts << ":" << static_cast<int>(a.second.ticks + 0.5f) << ":" << static_cast<int>(a.second.last + 0.5f) << " ";
+				os << "\",\"flags\":\"";
+				for (const auto& a : s.flags) os << ModelConditionFlags::getNameFromSingleBit(a.first) << "=" << static_cast<int>(a.second.ticks + 0.5f) << "/" << a.second.rises << " ";
+				os << "\"}";
+				first = false;
+			}
+			os << "]";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "anim.get")
+		{
+			std::ostringstream os;
+			os << "[";
+			for (size_t i = 0; i < g_animTrace.size(); ++i) os << (i ? "," : "") << g_animTrace[i];
+			os << "]";
+			enqueueReply(sock, buildReply(id, true, os.str()));
 			return;
 		}
 
@@ -2189,6 +2592,9 @@ void TestApi::pump(uint32_t serverOverruns)
 
 	Impl& d = *m_impl;
 	++d.pumpCount;
+	wsTraceTick();
+	if (TheGlobalData->m_connectAddr.isEmpty()) auditTick();
+	animTraceTick();
 	d.lastServerOverruns = serverOverruns;
 	const uint64_t now = nowWallMs();
 
@@ -2396,5 +2802,7 @@ void TestApi::recordServerCmd(uint32_t frame, int player, uint16_t msgType, uint
 }
 
 } // namespace Net
+
+namespace Net { void qaCountEffect(const char* prefix, const char* name) { if (g_qaEffects.size() < 5000u) ++g_qaEffects[std::string(prefix) + name]; } }
 
 #endif // RTS_HAS_NETCODE && RTS_TEST_API

@@ -165,6 +165,9 @@ class AudioManager : public SubsystemInterface
 
 		// control for AudioEventsRTS
 		virtual AudioHandle addAudioEvent( const AudioEventRTS *eventToAdd );	///< Add an audio event (event must be declared in an INI file)
+#ifdef RTS_HAS_NETCODE
+		AudioHandle addAudioEventLocal( const AudioEventRTS *eventToAdd, AudioHandle &netLoop );	///< body of addAudioEvent; netLoop = handle of an endless sound sent to net clients
+#endif
 		virtual void removeAudioEvent( AudioHandle audioEvent );	///< Remove an audio event, stop for instance.
 		virtual void killAudioEventImmediately( AudioHandle audioEvent ) = 0;
 
