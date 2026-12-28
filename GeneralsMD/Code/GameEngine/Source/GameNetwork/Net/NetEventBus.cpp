@@ -219,6 +219,39 @@ void NetEventBus::captureParticle(const char* templateName, const Coord3D* pos, 
 	}
 }
 
+void NetEventBus::captureFade(uint32_t objId, const Coord3D* worldPos, bool in, uint32_t frames)
+{
+	if (!g_enabled || !worldPos)
+		return;
+	pushEvent(NetEventKind::FX, ((in ? "FI:" : "FO:") + std::to_string(frames)).c_str(), worldPos, objId, 0u, NetEventAudience::POSITIONAL, 0);
+}
+
+void NetEventBus::captureRope(uint32_t key, const Coord3D* top, const char* rope, float length, float dropSpeed, float width,
+	float red, float green, float blue, float wobbleLen, float wobbleAmp, float wobbleRate)
+{
+	if (!g_enabled || !top || !rope || !rope[0] || key == 0u)
+		return;
+	char numbers[160];
+	std::snprintf(numbers, sizeof(numbers), "|%.0f %.3f %.3f %.3f %.3f %.3f %.2f %.3f %.4f", length, dropSpeed, width, red, green, blue, wobbleLen, wobbleAmp, wobbleRate);
+	pushEvent(NetEventKind::FX, (std::string("RP+") + rope + numbers).c_str(), top, 0u, key, NetEventAudience::POSITIONAL, 0);
+}
+
+void NetEventBus::captureRopeEnd(uint32_t key)
+{
+	if (g_enabled && key != 0u)
+		pushEvent(NetEventKind::FX, "RP-", nullptr, 0u, key, NetEventAudience::GLOBAL, 0);
+}
+
+void NetEventBus::captureDebris(uint32_t objId, const Coord3D* worldPos, const char* model, bool teamColor, int shadowType,
+	const char* animInitial, const char* animFlying, const char* animFinal, const char* fxFinal)
+{
+	if (!g_enabled || !worldPos || !model || !model[0])
+		return;
+	const std::string name = std::string("DB:") + model + (teamColor ? "|1|" : "|0|") + std::to_string(shadowType) + '|' +
+		animInitial + '|' + animFlying + '|' + animFinal + '|' + fxFinal;
+	pushEvent(NetEventKind::FX, name.c_str(), worldPos, objId, 0u, NetEventAudience::POSITIONAL, 0);
+}
+
 void NetEventBus::captureParticleStop(uint32_t attachId)
 {
 	if (attachId != 0u)

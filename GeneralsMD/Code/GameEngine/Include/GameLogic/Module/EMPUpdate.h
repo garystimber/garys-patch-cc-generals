@@ -118,6 +118,10 @@ class EMPUpdate : public UpdateModule
 public:
 
 	EMPUpdate( Thing *thing, const ModuleData* moduleData );
+#ifdef RTS_HAS_NETCODE
+	void mirrorColorFromNet(UnsignedInt now);	///< client: the color of the ball, update() does not run there
+	Bool m_mirrorFading = FALSE;
+#endif
 	// virtual destructor prototype provided by memory pool declaration
 
 	UnsignedInt getDieFrame() { return m_dieFrame; }

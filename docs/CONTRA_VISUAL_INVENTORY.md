@@ -24,6 +24,13 @@ object counts from the Contra X Beta 2 Patch 1 INIs (all subfactions, incl. Boss
 | Building topple dust (StructureToppleUpdate) | 20 | yes | Speaker tower topple |
 | Container occupancy pips (Garrison/Transport/Overlord riders) | all | yes | Bunker 3/6, APC 3/8 |
 | AutoHeal / GrantStealth radius aura rings | 0 in Contra | n/a | n/a |
+| Laser beams (Saturn, 170 laser weapons, particle cannon) | all | yes (v0.1.17) | pictures side by side with the original |
+| Wreckage of destroyed buildings and vehicles (GenericDebris) | all | yes | pictures side by side |
+| Parachutes of drops and ejected pilots | all | yes | paradrop, pictures side by side |
+| Disabled tint, horde circles, launcher missiles, upgrade parts | all | yes | staged scenes, same states as the original |
+| EMP balls, jet lift on the runway | all | yes | staged scenes, same values |
+| Ambush units fading in, smoke screen | 24 | yes | Rebel ambush |
+| Ropes of a helicopter combat drop | all | yes | Chinook drop, pictures side by side |
 
 Not covered: ParticleUplinkCannon / Firestorm / WaveGuide / FlightDeck particles (≤5 objects each),
 initial-delay randomisation of EMP sparks, topple particles follow the object, not the toppling drawable.

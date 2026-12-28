@@ -3,7 +3,7 @@
 > **Rule:** every AI or human working on this repo reads this file first and updates it at the end of every step
 > (a step = anything committed). Commit this file together with the code it describes. See `AGENTS.md`.
 
-Last updated: 2026-12-28 by Claude (animations, laser beams, sounds and particles compared with the original for every unit and building, see "Client against original"; before that: sonic waves hit lower ground, firing animations no longer dropped, audit of all Contra X units, see "Unit audit"; before that: replay saving, see "Replays"; before that: 64-bit server works, CPU work, see "64-bit, portability and CPU work"; before that: personal data removed for public release; weapon fire visuals for all units, Protocol v16; end of match: victory/defeat/elimination, Protocol v15; Contra X desktop QA: PASS + HIGH no end-of-match handling, MEDIUM Contra tick spikes; v14 friend ZIP + Debian bundle at 00e057b, 2-PC RDP pause PASS; pause rejoin fix, auto-resume + C1/anims/promotions verified, v14 friend ZIP; C1 client crash fixed + Dota-style match pause, Protocol v14; see "C1 fix + Dota-style match pause"). Previous: 2026-12-16 by Antigravity (real desktop GPU QA Run 3: **16/16 PASS, 0 SKIP, 0 FAIL** on `a545b94` exe / `39c7339` script; see below). Previous: 2026-12-16 by Claude (QA, `2bb50f0`). Branch: `netcode/main`.
+Last updated: 2026-12-28 by Claude (animations, laser beams, sounds and particles compared with the original for every unit and building, then wreckage, parachutes, ropes, tints and model parts, Protocol v17, see "Client against original"; before that: sonic waves hit lower ground, firing animations no longer dropped, audit of all Contra X units, see "Unit audit"; before that: replay saving, see "Replays"; before that: 64-bit server works, CPU work, see "64-bit, portability and CPU work"; before that: personal data removed for public release; weapon fire visuals for all units, Protocol v16; end of match: victory/defeat/elimination, Protocol v15; Contra X desktop QA: PASS + HIGH no end-of-match handling, MEDIUM Contra tick spikes; v14 friend ZIP + Debian bundle at 00e057b, 2-PC RDP pause PASS; pause rejoin fix, auto-resume + C1/anims/promotions verified, v14 friend ZIP; C1 client crash fixed + Dota-style match pause, Protocol v14; see "C1 fix + Dota-style match pause"). Previous: 2026-12-16 by Antigravity (real desktop GPU QA Run 3: **16/16 PASS, 0 SKIP, 0 FAIL** on `a545b94` exe / `39c7339` script; see below). Previous: 2026-12-16 by Claude (QA, `2bb50f0`). Branch: `netcode/main`.
 
 **Roles from 2026-12-14:** CTO (Claude) = specs, review, acceptance. CTO2 (ChatGPT) = completed WO-4 mod hash & tunnel guard (`4d7308f`). Antigravity = takeover for Protocol v13 (Rally Points, all Contra X / Vanilla General's abilities & vision replication, Debian `amd64` Docker Compose headless server + GUI VDS control). Work queue: `docs/CTO2_WORK_ORDERS.md`.
 
@@ -595,10 +595,29 @@ Results (same = same model states on client and server; animations compared with
 | Without Contra: units / buildings | 1143/1143 and 626/626 |
 
 Known leftovers: ambulances (Boss, SupW Medic) hold another still frame while damaged; random idle and death variants differ by
-chance. Not checked: 12 special abilities that refused the test order; GPS scrambler, firestorm, leaflet and Spectre effects are
-fixed in code but were not looked at. `AmericaAircraftCarrier` (campaign prop) crashes on land, in the original path too.
+chance. Not checked: 12 special abilities that refused the test order; the firestorm effect is fixed in code but was not looked at
+(GPS scrambler, leaflets, nuclear missile and Spectre match). `AmericaAircraftCarrier` (campaign prop) crashes on land, in the original path too.
 Release builds, 4 players on Twilight Flame with Contra, 20000 ticks: 0 hash mismatches on 32 and 64 bit, all events together about
 1.7 KB/s per client, server tick 3 ms on average. Replays play back without a CRC mismatch (without the mod they fail, as they must).
+
+### Second pass: wreckage and looks (Protocol v17, needs the same version on server and clients)
+Method: test command line variable `ZH_QA_LOOKLOG=<file>` (test builds, with `-testApi`) writes tint, ground decal, scale, lift, tilt,
+opacity, hidden state and hidden model parts of every object 5 times a second. Compared in staged scenes, and in a whole 4 player
+battle of 6600 ticks: a client watches live, then the original engine plays the server's replay of the same match.
+
+Found and fixed:
+- **Wreckage without a model:** girders, wall pieces and tank parts (`GenericDebris`) were tracked but invisible. FX event `DB:`.
+- **Parachutes were never visible**, only the soldier under them. The client hid them again on every move (`ParachuteContain`).
+- **Looks set by game logic only** (new snapshot group `NetLook`, sent when it changes): dark tint of disabled units and buildings, horde
+  circles, fired missiles leaving the launcher, upgrade parts on the model, EMP balls growing, jets lifting on the runway, sinking and tilt.
+- **Ambush units fade in**, smoke screens too (FX events `FI:` / `FO:`).
+- **Ropes of a helicopter combat drop** (FX events `RP+` / `RP-`), moved on the client as in `ChinookCombatDropState`.
+
+Known differences left: before its first shot the original shows the muzzle flash part of some tanks (Scorpion, MARP, a few Gattlings)
+all the time; ours hides it. Not staged: poison, frenzy and subdual tints, sinking of collapsing buildings (same code path as the others).
+Results after it: Contra buildings 1206/1206, units 1537/1537 on repeat, attacks 759 of 774, without Contra 1143/1143 and 626/626; the battle shows
+no difference in tint, decal, scale, lift, tilt, opacity or hidden state. Release builds, 32 and 64 bit: 0 hash mismatches with 120 ms lag
+and a rejoin, about 3 KB/s per client, server tick 1.3 ms on average, replays clean (without the mod they fail, as they must).
 
 ## Unit audit: aiming down, firing animations (Claude, 2026-12-28)
 Reported: sound tanks and their base defence never hit lower targets; infantry "stops and lags" in fights.

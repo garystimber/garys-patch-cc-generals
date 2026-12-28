@@ -93,6 +93,7 @@
 // Defined in Win32Mouse.cpp (keeps GameEngineDevice headers out of z_gameengine).
 extern bool testApiInjectWin32MouseEvent(unsigned int msg, unsigned int wParam, long lParam, unsigned long time);
 extern Bool Net_QaAnimInfo(const Drawable* draw, Int part, const char*& anim, Real& frame, Int& total, Int& mode); // W3DModelDraw.cpp
+extern void Net_QaHidden(const Drawable* draw, std::string& out);
 
 namespace Net
 {
@@ -784,10 +785,39 @@ void auditTick()
 	}
 }
 
+// ZH_QA_LOOKLOG=<file>: every 6th logic frame, how each object looks apart from animation. Our client and the original playing
+// the replay of the same match write one each; frame and object id are the key.
+void lookLogTick()
+{
+	static FILE* file = nullptr;
+	static bool tried = false;
+	static long last = -1;
+	if (!tried) { tried = true; if (const char* path = std::getenv("ZH_QA_LOOKLOG")) file = std::fopen(path, "w"); }
+	if (!file || !TheGameLogic || !TheGameLogic->isInGame() || TheGlobalData->m_headless) return;
+	const bool netClient = TheGlobalData->m_connectAddr.isNotEmpty();
+	const long now = netClient ? static_cast<long>(ClientSnapshotApplier::instance().renderFrame()) : static_cast<long>(TheGameLogic->getFrame());
+	if (now / 6 == last) return;
+	last = now / 6;
+	for (const Object* o = TheGameLogic->getFirstObject(); o; o = o->getNextObject())
+	{
+		const Drawable* d = o->getDrawable();
+		if (!d || o->isDestroyed()) continue;
+		int tint = 0;
+		for (int bit = 0; bit < 5; ++bit) if (d->testTintStatus(static_cast<TintStatus>(1 << bit))) tint |= 1 << bit;
+		const Matrix3D& m = *d->getInstanceMatrix();
+		std::string hidden;
+		Net_QaHidden(d, hidden);
+		std::fprintf(file, "%ld\t%u\t%s\ttint=%d\tdecal=%d\tscale=%.2f\tup=%.2f\ttilt=%.2f\topac=%.2f\thid=%d\tsub=%s\n", now, static_cast<unsigned>(o->getID()), o->getTemplate()->getName().str(),
+			tint, static_cast<int>(d->getTerrainDecalType()), d->getInstanceScale(), d->isInstanceIdentity() ? 0.0f : m.Get_Z_Translation(), d->isInstanceIdentity() ? 1.0f : m[2][2],
+			const_cast<Drawable*>(d)->friend_getExplicitOpacity(), d->isDrawableEffectivelyHidden() ? 1 : 0, hidden.c_str());
+	}
+}
+
 // anim.trace: one row per rendered frame (server: per tick) and unit:
 // [frame, id, x, y, yaw, fire, moving, attacking, animName, animFrame, animFrames, mode]; fire: 0 none, 1 firing, 2 between, 3 reloading, 4 pre-attack.
 void animTraceTick()
 {
+	lookLogTick();
 	if (g_animIds.empty() || !TheGameLogic || g_animTrace.size() > 60000) return;
 	const bool netClient = TheGlobalData->m_connectAddr.isNotEmpty();
 	auto& applier = ClientSnapshotApplier::instance();
@@ -955,6 +985,7 @@ bool workshopCommand(const std::string& cmd, const JVal& args, std::ostringstrea
 			else if (action == "attack" && target) ai->aiAttackObject(target, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
 			else if (action == "forceattack" && target) ai->aiForceAttackObject(target, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
 			else if (action == "attackpos") ai->aiAttackPosition(&pos, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
+			else if (action == "drop") ai->aiCombatDrop(target, pos, CMD_FROM_SCRIPT);
 			else if (action == "guard") ai->aiGuardPosition(&pos, GUARDMODE_NORMAL, CMD_FROM_SCRIPT);
 			else if (action == "enter" && target) ai->aiEnter(target, CMD_FROM_SCRIPT);
 			else if (action == "stop") ai->aiIdle(CMD_FROM_SCRIPT);

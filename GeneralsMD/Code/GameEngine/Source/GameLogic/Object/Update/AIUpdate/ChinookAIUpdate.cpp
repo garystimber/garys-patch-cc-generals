@@ -539,6 +539,10 @@ public:
 				info.ropeLenMax = ropePos[i].z - TheTerrainLogic->getLayerHeight(ropePos[i].x, ropePos[i].y, layerAtDest) - d->m_ropeFinalHeight;
 
 				initRopeParms(info.ropeDrawable, info.ropeLenMax, d->m_ropeWidth, d->m_ropeColor, d->m_ropeWobbleLen, d->m_ropeWobbleAmp, d->m_ropeWobbleRate);
+#ifdef RTS_HAS_NETCODE
+				Net::NetEventBus::captureRope(static_cast<uint32_t>(info.ropeDrawable->getID()), &ropePos[i], d->m_ropeName.str(), info.ropeLenMax, d->m_ropeDropSpeed,
+					d->m_ropeWidth, d->m_ropeColor.red, d->m_ropeColor.green, d->m_ropeColor.blue, d->m_ropeWobbleLen, d->m_ropeWobbleAmp, d->m_ropeWobbleRate);
+#endif
 			}
 
 			info.nextDropTime = now + GameLogicRandomValue(d->m_perRopeDelayMin, d->m_perRopeDelayMax) - d->m_perRopeDelayMin;
@@ -678,6 +682,9 @@ public:
 				const Real initialSpeed = TheGlobalData->m_gravity * 30;	// give it a little kick
 				setRopeSpeed(m_ropes[i].ropeDrawable, initialSpeed, d->m_ropeDropSpeed, TheGlobalData->m_gravity);
 				m_ropes[i].ropeDrawable->setExpirationDate(now + ROPE_EXPIRATION_TIME);
+#ifdef RTS_HAS_NETCODE
+				Net::NetEventBus::captureRopeEnd(static_cast<uint32_t>(m_ropes[i].ropeDrawable->getID()));
+#endif
 				m_ropes[i].ropeDrawable = nullptr; // we're done with it, so null it so we won't save it
 			}
 		}

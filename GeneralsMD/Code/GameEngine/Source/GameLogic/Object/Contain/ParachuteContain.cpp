@@ -267,6 +267,11 @@ void ParachuteContain::containReactToTransformChange()
 	// a bit of a cheese festival here... hidden is a flag, not a counter, so when we are dumped
 	// from a plane, we might get drawn for a frame before our update is called, meaning we
 	// should be briefly visible. put this here to ensure we stay hidden appropriately.
+#ifdef RTS_HAS_NETCODE
+	// TheSuperHackers @bugfix QA 2026-12-28 m_opened never changes on a network client, so no parachute was ever seen there.
+	// The server says when it is open (Net::NetLook::hidden).
+	if (TheGlobalData->m_connectAddr.isNotEmpty()) return;
+#endif
 	Drawable* draw = getObject()->getDrawable();
 	if (draw)
 		draw->setDrawableHidden(!m_opened);

@@ -1201,6 +1201,40 @@ int main()
 		EXPECT_EQ(Net::computeSnapshotStateHash(clientObjs, clientP), hBase);
 	}
 
+	// Protocol v17: GROUP_LOOK round-trip, delta, limits and stateHash sensitivity.
+	{
+		Net::NetObjectState plain{};
+		plain.objectID = 501u;
+		plain.maxHealth = plain.health = Net::quantizeHealth(100.f);
+		Net::NetObjectState full = plain;
+		full.look.tint = 17u; full.look.decal = 3u; full.look.hidden = true; full.look.scale = 1280u;
+		full.look.move[0] = -40; full.look.move[2] = 32767; full.look.tilt[1] = -127;
+		full.look.clip[2] = 1u; full.look.clip[3] = 40u;
+		full.look.parts = "+BRLGR;-BRLBL;";
+		EXPECT_EQ(Net::diffObjectGroups(plain, full), Net::GROUP_LOOK);
+		Net::NetPlayerState p{};
+		const uint32_t hPlain = Net::computeSnapshotStateHash({ plain }, p), hFull = Net::computeSnapshotStateHash({ full }, p);
+		EXPECT_TRUE(hPlain != hFull);
+		std::vector<uint8_t> buf;
+		std::vector<Net::NetObjectState> objs;
+		Net::NetPlayerState outP;
+		Net::SnapshotHeader hdr{};
+		EXPECT_TRUE(Net::encodeSnapshotPayload(10u, 0u, true, hFull, { full }, p, nullptr, nullptr, buf));
+		EXPECT_TRUE(Net::decodeAndApplySnapshotPayload(buf.data(), buf.size(), hdr, objs, outP));
+		EXPECT_EQ(objs.size(), 1u);
+		EXPECT_TRUE(objs[0].look == full.look);
+		EXPECT_EQ(Net::computeSnapshotStateHash(objs, outP), hFull);
+		const std::vector<Net::NetObjectState> base = { full };
+		buf.clear();
+		EXPECT_TRUE(Net::encodeSnapshotPayload(12u, 10u, true, hPlain, { plain }, p, &base, &p, buf));
+		EXPECT_TRUE(Net::decodeAndApplySnapshotPayload(buf.data(), buf.size(), hdr, objs, outP));
+		EXPECT_TRUE(objs[0].look == Net::NetLook());
+		EXPECT_EQ(Net::computeSnapshotStateHash(objs, outP), hPlain);
+		full.look.parts.assign(Net::MAX_LOOK_PARTS_BYTES + 1, 'x');
+		buf.clear();
+		EXPECT_TRUE(!Net::encodeSnapshotPayload(10u, 0u, true, 0u, { full }, p, nullptr, nullptr, buf));
+	}
+
 	// Protocol v14: match pause control messages.
 	{
 		EXPECT_TRUE(Net::PROTOCOL_VERSION >= 14);
@@ -1408,7 +1442,7 @@ int main()
 
 	// Protocol v16: WEAPON_FIRE events (client replays shots on its own drawable).
 	{
-		EXPECT_EQ(Net::PROTOCOL_VERSION, 16);
+		EXPECT_EQ(Net::PROTOCOL_VERSION, 17);
 		EXPECT_EQ(static_cast<int>(Net::NetEventKind::WEAPON_FIRE), 5);
 		EXPECT_EQ(std::string(Net::netEventKindToString(Net::NetEventKind::WEAPON_FIRE)), std::string("WEAPON_FIRE"));
 

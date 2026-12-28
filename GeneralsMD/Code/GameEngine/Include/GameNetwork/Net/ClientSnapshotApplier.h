@@ -111,7 +111,11 @@ private:
 		int      idleWorkerPlayer = -1; // player list this proxy sits in for the idle-worker button
 		bool     wasUnderConstruction = false;
 		uint16_t lastShroudClearingRange = 0;
+		NetLook  look;                    // newest look received
+		NetLook  shownLook;               // look on screen
+		std::vector<std::pair<uint32_t, NetLook>> looks; // on their way to the screen, by tick
 	};
+	static void showLook(Object* obj, Drawable* draw, ProxyRecord& rec, const NetLook& look);
 
 	Object* createProxy(const NetObjectState& state);
 	void updatePresentationStates();

@@ -334,6 +334,10 @@ public:
 	// can spontaneously hide via stealth. (srj)
 	//
 	Bool isDrawableEffectivelyHidden() const { return m_hidden || m_hiddenByStealth; }
+#ifdef RTS_HAS_NETCODE
+	Bool isHiddenByLogic() const { return m_hidden; }
+	Real getTerrainDecalFadeTarget() const { return m_decalOpacityFadeTarget; }
+#endif
 
 	void setSelectable( Bool selectable );												///< Changes the drawables selectability
 	Bool isSelectable() const;

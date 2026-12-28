@@ -129,6 +129,25 @@ EMPUpdate::~EMPUpdate()
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 
+#ifdef RTS_HAS_NETCODE
+// TheSuperHackers @bugfix QA 2026-12-28 Same colors as in update().
+void EMPUpdate::mirrorColorFromNet(UnsignedInt now)
+{
+	const EMPUpdateModuleData *data = getEMPUpdateModuleData();
+	Drawable *dr = getObject()->getDrawable();
+	if (!data || !dr || m_mirrorFading) return;
+	RGBColor color = now < m_tintEnvPlayFrame ? data->m_startColor : data->m_endColor;
+	saturateRGB( color, now < m_tintEnvPlayFrame ? 2 : 5 );
+	if (now < m_tintEnvPlayFrame)
+		dr->colorTint( &color );
+	else
+	{
+		dr->colorFlash( &color, 0, m_tintEnvFadeFrames, ~0u );
+		m_mirrorFading = TRUE;
+	}
+}
+#endif
+
 UpdateSleepTime EMPUpdate::update()
 {
 /// @todo srj use SLEEPY_UPDATE here

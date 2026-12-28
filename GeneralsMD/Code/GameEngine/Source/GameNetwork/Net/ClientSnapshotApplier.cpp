@@ -63,6 +63,7 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Squad.h"
+#include "GameLogic/Module/EMPUpdate.h"
 
 #include <cmath>
 #include <cstdio>
@@ -445,8 +446,22 @@ void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, cons
 		// Group 8: Container visibility (hide contained proxies so they do not float outside transports/buildings)
 		if (isContained != rec.hiddenByContainer)
 		{
-			draw->setDrawableHidden(isContained ? TRUE : FALSE);
+			draw->setDrawableHidden((isContained || state.look.hidden) ? TRUE : FALSE);
 			rec.hiddenByContainer = isContained;
+		}
+		if (isNew || !(rec.look == state.look))
+		{
+			rec.look = state.look;
+			// On screen with the model state of the same tick (a missile leaves the launcher when the shot is seen).
+			if (isNew || state.isGhost || state.containedBy != 0u || !rec.hasDisplayedSample || rec.looks.size() > 64u)
+			{
+				rec.looks.clear();
+				showLook(obj, draw, rec, state.look);
+				// A closed parachute hides itself when it is made; only the server knows when it opens.
+				if (isNew) draw->setDrawableHidden((isContained || state.look.hidden) ? TRUE : FALSE);
+			}
+			else
+				rec.looks.emplace_back(m_applyTick, state.look);
 		}
 		if (state.isGhost)
 		{
@@ -761,6 +776,75 @@ void ClientSnapshotApplier::applyAnimTime(Drawable* draw, ProxyRecord& rec)
 	}
 }
 
+static void showLookClip(Drawable* draw, const NetLook& look)
+{
+	if (!look.hasClip()) return;
+	for (int slot = 0; slot < 3; ++slot)
+		if (look.clip[2 * slot + 1] != 0u)
+			draw->updateDrawableClipStatus(std::min(look.clip[2 * slot], look.clip[2 * slot + 1]), look.clip[2 * slot + 1], static_cast<WeaponSlotType>(slot));
+}
+
+static void setLookDecalSize(const Object* obj, Drawable* draw, uint8_t decal)
+{
+	if (decal == 0u || decal == TERRAIN_DECAL_CHEMSUIT + 1 || obj->isKindOf(KINDOF_INFANTRY)) return;
+	const Real size = (decal == TERRAIN_DECAL_CRATE + 1 ? 2.5f : 3.5f) * obj->getGeometryInfo().getMajorRadius(); // CreateCrateDie, HordeUpdate
+	draw->setTerrainDecalSize(size, size);
+}
+
+// TheSuperHackers @feature QA 2026-12-28 Show what the logic of the server did to the picture (see NetLook).
+void ClientSnapshotApplier::showLook(Object* obj, Drawable* draw, ProxyRecord& rec, const NetLook& look)
+{
+	const NetLook& old = rec.shownLook;
+	if (look.tint != old.tint)
+		for (int bit = 0; bit < 5; ++bit)
+		{
+			const TintStatus status = static_cast<TintStatus>(1 << bit);
+			if (look.tint & (1 << bit)) draw->setTintStatus(status); else draw->clearTintStatus(status);
+		}
+	if (look.decal != old.decal)
+	{
+		if (look.decal != 0u)
+		{
+			const TerrainDecalType type = static_cast<TerrainDecalType>(look.decal - 1);
+			draw->setTerrainDecal(type);
+			setLookDecalSize(obj, draw, look.decal);
+			if (type != TERRAIN_DECAL_CHEMSUIT) draw->setTerrainDecalFadeTarget(1.0f, 0.03f);
+		}
+		else if (old.decal == TERRAIN_DECAL_CHEMSUIT + 1) draw->setTerrainDecal(TERRAIN_DECAL_NONE);
+		else draw->setTerrainDecalFadeTarget(0.0f, -0.03f);
+	}
+	if (look.hidden != old.hidden && !rec.hiddenByContainer)
+		draw->setDrawableHidden(look.hidden ? TRUE : FALSE);
+	if (look.scale != old.scale)
+		draw->setInstanceScale(look.scale ? look.scale / 256.0f : obj->getTemplate()->getAssetScale());
+	if (look.moved())
+	{
+		const Real x = look.tilt[0] / 127.0f, y = look.tilt[1] / 127.0f;
+		const Real pitch = std::asin(std::max(-1.0f, std::min(1.0f, -x)));
+		const Real c = std::cos(pitch);
+		Matrix3D m(1);
+		m.Translate(look.move[0] / 8.0f, look.move[1] / 8.0f, look.move[2] / 8.0f);
+		m.Rotate_Y(pitch);
+		m.Rotate_X(std::asin(c > 0.001f ? std::max(-1.0f, std::min(1.0f, y / c)) : 0.0f));
+		draw->setInstanceMatrix(&m);
+	}
+	else if (old.moved())
+		draw->setInstanceMatrix(nullptr);
+	if (look.parts != old.parts)
+	{
+		for (size_t i = 0; i < look.parts.size(); )
+		{
+			const size_t end = look.parts.find(';', i);
+			if (end == std::string::npos) break;
+			draw->showSubObject(AsciiString(look.parts.substr(i + 1, end - i - 1).c_str()), look.parts[i] == '+');
+			i = end + 1;
+		}
+		draw->updateSubObjects();
+	}
+	rec.shownLook = look;
+	showLookClip(draw, look);
+}
+
 bool ClientSnapshotApplier::s_deferDamageVisuals = false;
 
 void ClientSnapshotApplier::showDamageState(Object* obj, Drawable* draw, ProxyRecord& rec, uint32_t tick)
@@ -864,6 +948,25 @@ void ClientSnapshotApplier::updatePresentationStates()
 		const bool stateChanged = draw->getModelConditionFlags() != flags;
 		if (stateChanged)
 			draw->replaceModelConditionFlags(flags, FALSE);
+		size_t lookCount = 0;
+		while (lookCount < rec.looks.size() && rec.looks[lookCount].first <= sample->frame) ++lookCount;
+		if (lookCount != 0)
+		{
+			const NetLook look = rec.looks[lookCount - 1].second;
+			rec.looks.erase(rec.looks.begin(), rec.looks.begin() + lookCount);
+			showLook(obj, draw, rec, look);
+		}
+		else if (stateChanged)
+		{
+			// A new model comes with all its missiles and the default circle.
+			setLookDecalSize(obj, draw, rec.shownLook.decal);
+			showLookClip(draw, rec.shownLook);
+		}
+		if (rec.shownLook.scale != 0u)
+		{
+			static const NameKeyType empKey = NAMEKEY("EMPUpdate");
+			if (auto* emp = static_cast<EMPUpdate*>(obj->findUpdateModule(empKey))) emp->mirrorColorFromNet(sample->frame);
+		}
 		if (rec.damagePending)
 			showDamageState(obj, draw, rec, sample->frame);
 		rec.displayedSample = sample->frame;

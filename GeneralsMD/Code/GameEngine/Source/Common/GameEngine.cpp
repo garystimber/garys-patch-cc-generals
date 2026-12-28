@@ -117,6 +117,8 @@
 #include "GameNetwork/Net/ClientSnapshotApplier.h"
 #include "GameNetwork/Net/NetEventBus.h"
 #include "GameLogic/Module/LaserUpdate.h"
+#include "Common/DrawModule.h"
+#include "GameClient/Shadow.h"
 #include "GameNetwork/Net/ClientTrace.h"
 #include "Common/AudioEventInfo.h"
 #include "Common/Player.h"
@@ -1012,6 +1014,79 @@ static void ageNetBeams(double frame)
 	}
 }
 
+// TheSuperHackers @bugfix QA 2026-12-28 Ropes of a combat drop ("RP+" / "RP-", see NetEventBus::captureRope), moved like ChinookCombatDropState does.
+struct NetRope
+{
+	DrawableID id = INVALID_DRAWABLE_ID;
+	float len = 1.0f, maxLen = 1.0f, speed = 0.0f, maxSpeed = 0.0f;
+	double frame = 0.0, startFrame = 0.0;
+};
+static std::unordered_map<uint32_t, NetRope> s_netRopes;
+
+static RopeDrawInterface* findNetRope(const NetRope& rope, Drawable*& draw)
+{
+	draw = TheGameClient->findDrawableByID(rope.id);
+	if (draw)
+		for (DrawModule** dm = draw->getDrawModules(); *dm; ++dm)
+			if (RopeDrawInterface* di = (*dm)->getRopeDrawInterface()) return di;
+	return nullptr;
+}
+
+static void playNetRope(const std::string& name, const Net::NetEvent& ev, const Coord3D& pos)
+{
+	const uint32_t key = ev.hasSecondaryId ? ev.secondaryId : 0u;
+	if (key == 0u || !TheGameClient || !TheThingFactory || !TheGameLogic) return;
+	Drawable* draw = nullptr;
+	if (name[2] == '-')
+	{
+		auto it = s_netRopes.find(key);
+		if (it == s_netRopes.end()) return;
+		if (RopeDrawInterface* di = findNetRope(it->second, draw))
+			di->setRopeSpeed(TheGlobalData->m_gravity * 30, it->second.maxSpeed, TheGlobalData->m_gravity);
+		if (draw) draw->setExpirationDate(TheGameLogic->getFrame() + LOGICFRAMES_PER_SECOND * 5);
+		s_netRopes.erase(it);
+		return;
+	}
+	const size_t bar = name.find('|');
+	NetRope rope;
+	RGBColor color;
+	float width = 0, wobbleLen = 0, wobbleAmp = 0, wobbleRate = 0;
+	if (bar == std::string::npos || !ev.hasPosition || std::sscanf(name.c_str() + bar + 1, "%f %f %f %f %f %f %f %f %f", &rope.maxLen, &rope.maxSpeed, &width,
+		&color.red, &color.green, &color.blue, &wobbleLen, &wobbleAmp, &wobbleRate) != 9 || !(rope.maxLen >= 1.0f && rope.maxLen < 5000.0f) || !(wobbleLen > 0.1f)) return;
+	const ThingTemplate* tmpl = TheThingFactory->findTemplate(AsciiString(name.substr(3, bar - 3).c_str()), FALSE);
+	draw = tmpl ? TheThingFactory->newDrawable(tmpl) : nullptr;
+	if (!draw) return;
+	draw->setPosition(&pos);
+	rope.id = draw->getID();
+	rope.frame = rope.startFrame = ev.frame;
+	if (RopeDrawInterface* di = findNetRope(rope, draw))
+		di->initRopeParms(rope.maxLen, width, color, wobbleLen, wobbleAmp, wobbleRate);
+	s_netRopes[key] = rope;
+}
+
+static void ageNetRopes(double frame)
+{
+	for (auto it = s_netRopes.begin(); it != s_netRopes.end(); )
+	{
+		NetRope& rope = it->second;
+		Drawable* draw = nullptr;
+		RopeDrawInterface* di = frame + 60.0 < rope.startFrame ? nullptr : findNetRope(rope, draw); // else: a new match, the drawable is gone
+		if (!di || frame > rope.startFrame + 9000.0)
+		{
+			if (di) TheGameClient->destroyDrawable(draw);
+			it = s_netRopes.erase(it);
+			continue;
+		}
+		for (; rope.frame + 1.0 <= frame && rope.len < rope.maxLen; rope.frame += 1.0)
+		{
+			rope.speed = std::min(rope.speed + WWMath::Fabs(TheGlobalData->m_gravity), rope.maxSpeed);
+			rope.len += rope.speed;
+		}
+		di->setRopeCurLen(rope.len);
+		++it;
+	}
+}
+
 // Endless sounds by the server's handle: they stop with "AL-" or with their object.
 struct NetLoop
 {
@@ -1054,6 +1129,15 @@ struct NetTrail
 };
 static std::vector<NetTrail> s_netTrails;
 static bool playNetTrail(const NetTrail& t);
+
+struct NetDebris
+{
+	std::string look;
+	uint32_t object;
+	uint32_t frame;
+};
+static std::vector<NetDebris> s_netDebris;	// same: the model of a piece of wreckage that is not here yet
+static bool dressNetDebris(const NetDebris& d);
 
 extern void Net_NoteLogicModelState(const char* templateName, Int module, Int state);	// W3DModelDraw.cpp
 static void playNetBeam(const std::string& name, const Net::NetEvent& ev, Coord3D pos)
@@ -1105,15 +1189,48 @@ static bool playNetTrail(const NetTrail& t)
 	return true;
 }
 
+static bool dressNetDebris(const NetDebris& d)
+{
+	Object* obj = TheGameLogic ? TheGameLogic->findObjectByID(static_cast<ObjectID>(d.object)) : nullptr;
+	if (!obj || !obj->getDrawable()) return false;
+	if (d.look.compare(0, 3, "DB:") != 0)
+	{
+		const UnsignedInt frames = static_cast<UnsignedInt>(std::atoi(d.look.c_str() + 3));
+		if (d.look[1] == 'I') obj->getDrawable()->fadeIn(frames); else obj->getDrawable()->fadeOut(frames);
+		return true;
+	}
+	std::vector<std::string> part(1);
+	for (char c : d.look.substr(3))
+		if (c == '|') part.emplace_back(); else part.back() += c;
+	if (part.size() < 7u) return true;
+	for (DrawModule** dm = obj->getDrawable()->getDrawModules(); *dm; ++dm)
+		if (DebrisDrawInterface* di = (*dm)->getDebrisDrawInterface())
+		{
+			di->setModelName(AsciiString(part[0].c_str()), part[1] == "1" ? obj->getIndicatorColor() : 0, static_cast<ShadowType>(std::atoi(part[2].c_str())));
+			if (!part[3].empty() || !part[4].empty() || !part[5].empty())
+				di->setAnimNames(AsciiString(part[3].c_str()), AsciiString(part[4].c_str()), AsciiString(part[5].c_str()),
+					part[6].empty() ? nullptr : TheFXListStore->findFXList(part[6].c_str()));
+		}
+	return true;
+}
+
 static void playNetworkEvents(Net::NetClient& client, double frame)
 {
 	ageNetBeams(frame);
 	ageNetLoops(frame);
+	ageNetRopes(frame);
 	for (size_t i = 0; i < s_netTrails.size(); )
 	{
 		const NetTrail t = s_netTrails[i];
 		if (playNetTrail(t) || frame > t.frame + 15.0 || frame + 60.0 < t.frame)
 			s_netTrails.erase(s_netTrails.begin() + i);
+		else
+			++i;
+	}
+	for (size_t i = 0; i < s_netDebris.size(); )
+	{
+		if (dressNetDebris(s_netDebris[i]) || frame > s_netDebris[i].frame + 15.0 || frame + 60.0 < s_netDebris[i].frame)
+			s_netDebris.erase(s_netDebris.begin() + i);
 		else
 			++i;
 	}
@@ -1243,6 +1360,18 @@ static void playNetworkEvents(Net::NetClient& client, double frame)
 			if (name.compare(0, 3, "AL-") == 0)
 			{
 				if (ev.hasSecondaryId) stopNetLoop(ev.secondaryId);
+				break;
+			}
+			if (name.compare(0, 3, "RP+") == 0 || name.compare(0, 3, "RP-") == 0)
+			{
+				playNetRope(name, ev, pos);
+				break;
+			}
+			if (name.compare(0, 3, "DB:") == 0 || name.compare(0, 3, "FI:") == 0 || name.compare(0, 3, "FO:") == 0)
+			{
+				const NetDebris debris = {name, ev.hasObjectId ? ev.objectId : 0u, ev.frame};
+				if (debris.object && !dressNetDebris(debris) && s_netDebris.size() < 512u)
+					s_netDebris.push_back(debris);
 				break;
 			}
 			if (name.compare(0, 3, "MS!") == 0)

@@ -959,11 +959,21 @@ protected:
 				if (di)
 				{
 					di->setModelName(modelName, m_okToChangeModelColor ? obj->getIndicatorColor() : 0, m_shadowType);
+					Int which = -1;
 					if (!m_animSets.empty())
 					{
-						Int which = GameLogicRandomValue(0, m_animSets.size()-1);
+						which = GameLogicRandomValue(0, m_animSets.size()-1);
 						di->setAnimNames(m_animSets[which].m_animInitial, m_animSets[which].m_animFlying, m_animSets[which].m_animFinal, m_fxFinal);
 					}
+#ifdef RTS_HAS_NETCODE
+					if (Net::NetEventBus::isEnabled())
+					{
+						const AsciiString fxName = (which >= 0 && m_fxFinal && m_fxFinal->getNameKey() != NAMEKEY_INVALID) ? TheNameKeyGenerator->keyToName(m_fxFinal->getNameKey()) : AsciiString::TheEmptyString;
+						Net::NetEventBus::captureDebris(static_cast<uint32_t>(obj->getID()), pos, modelName.str(), m_okToChangeModelColor != FALSE, m_shadowType,
+							which >= 0 ? m_animSets[which].m_animInitial.str() : "", which >= 0 ? m_animSets[which].m_animFlying.str() : "",
+							which >= 0 ? m_animSets[which].m_animFinal.str() : "", fxName.str());
+					}
+#endif
 				}
 			}
 		}
@@ -1433,6 +1443,9 @@ protected:
 				fadeAudioEvent.setObjectID(sourceObj->getID());
 				TheAudio->addAudioEvent(&fadeAudioEvent);
 				debris->getDrawable()->fadeIn(m_fadeFrames);
+#ifdef RTS_HAS_NETCODE
+				Net::NetEventBus::captureFade(static_cast<uint32_t>(debris->getID()), debris->getPosition(), true, m_fadeFrames);
+#endif
 			}
 
 			if (m_fadeOut)
@@ -1441,6 +1454,9 @@ protected:
 				fadeAudioEvent.setObjectID(sourceObj->getID());
 				TheAudio->addAudioEvent(&fadeAudioEvent);
 				debris->getDrawable()->fadeOut(m_fadeFrames);
+#ifdef RTS_HAS_NETCODE
+				Net::NetEventBus::captureFade(static_cast<uint32_t>(debris->getID()), debris->getPosition(), false, m_fadeFrames);
+#endif
 			}
 		}
 

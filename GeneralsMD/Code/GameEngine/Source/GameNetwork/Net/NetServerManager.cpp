@@ -41,6 +41,7 @@
 #include "Common/ScoreKeeper.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Upgrade.h"
+#include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/OCLUpdate.h"
 #include "GameClient/Drawable.h"
@@ -58,6 +59,7 @@
 
 // TheSuperHackers @feature S4-02 Forward helper in PartitionManager.cpp to avoid WWLib/bittype.h vs steamtypes.h uint32 clash.
 extern CellShroudStatus Net_GetCellShroudStatusForPlayer(Int playerIndex, const Coord3D* pos);
+extern void Net_GetModelLook(const Drawable* draw, unsigned short clip[6], std::string& parts); // W3DModelDraw.cpp
 
 #include <algorithm>
 #include <cstdio>
@@ -1770,6 +1772,32 @@ void NetServerManager::extractSingleObject(const Object* obj, NetObjectState& s)
 		}
 		s.modelCondLo = lo;
 		s.modelCondHi = hi;
+	}
+
+	// v17: the look given by logic.
+	s.look = NetLook();
+	if (drawable)
+	{
+		NetLook& k = s.look;
+		for (int bit = 0; bit < 5; ++bit)
+			if (drawable->testTintStatus(static_cast<TintStatus>(1 << bit))) k.tint |= static_cast<uint8_t>(1 << bit);
+		const TerrainDecalType decal = drawable->getTerrainDecalType();
+		if (decal != TERRAIN_DECAL_NONE && (decal == TERRAIN_DECAL_CHEMSUIT || drawable->getTerrainDecalFadeTarget() > 0.0f) && static_cast<int>(decal) < 15)
+			k.decal = static_cast<uint8_t>(decal + 1);
+		const ContainModuleInterface* inside = obj->getContainedBy() ? obj->getContainedBy()->getContain() : nullptr;
+		k.hidden = drawable->isHiddenByLogic() && (!inside || !inside->isEnclosingContainerFor(obj));
+		const Real scale = drawable->getInstanceScale();
+		if (std::fabs(scale - obj->getTemplate()->getAssetScale()) > 0.002f)
+			k.scale = static_cast<uint16_t>(std::max(1L, std::min(65535L, std::lround(scale * 256.0f))));
+		if (!drawable->isInstanceIdentity())
+		{
+			const Matrix3D& m = *drawable->getInstanceMatrix();
+			const Real move[3] = { m.Get_X_Translation(), m.Get_Y_Translation(), m.Get_Z_Translation() };
+			for (int i = 0; i < 3; ++i) k.move[i] = static_cast<int16_t>(std::max(-32767L, std::min(32767L, std::lround(move[i] * 8.0f))));
+			for (int i = 0; i < 2; ++i) k.tilt[i] = static_cast<int8_t>(std::max(-127L, std::min(127L, std::lround(m[2][i] * 127.0f))));
+		}
+		Net_GetModelLook(drawable, k.clip, k.parts);
+		if (k.parts.size() > MAX_LOOK_PARTS_BYTES) k.parts.clear();
 	}
 
 	// Group 5: Construction percent (engine uses CONSTRUCTION_COMPLETE == -1 when complete -> map to 100)

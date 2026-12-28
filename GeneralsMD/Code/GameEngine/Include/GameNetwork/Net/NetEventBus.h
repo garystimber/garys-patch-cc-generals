@@ -72,6 +72,17 @@ public:
 	static void captureParticle(const char* templateName, const Coord3D* pos, uint32_t attachId, uint32_t lifetimeFrames, bool tracked = false, const Coord3D* worldPos = nullptr);
 	static void captureParticleStop(uint32_t attachId);
 
+	// TheSuperHackers @bugfix QA 2026-12-28 Pictures made by logic only. "FI:<frames>" / "FO:<frames>": the object fades in / out (units
+	// of an ambush). "RP+<rope>|..." a rope let down from a helicopter at a place, "RP-" it is let go; the id is the server's drawable.
+	static void captureFade(uint32_t objId, const Coord3D* worldPos, bool in, uint32_t frames);
+	static void captureRope(uint32_t key, const Coord3D* top, const char* rope, float length, float dropSpeed, float width,
+		float red, float green, float blue, float wobbleLen, float wobbleAmp, float wobbleRate);
+	static void captureRopeEnd(uint32_t key);
+	// TheSuperHackers @bugfix QA 2026-12-28 Flying wreckage (GenericDebris) gets its model by name when it is made; clients tracked an
+	// object without a model. FX event "DB:<model>|<team color 0/1>|<shadow type>|<3 animations>|<final FX>" for the object.
+	static void captureDebris(uint32_t objId, const Coord3D* worldPos, const char* model, bool teamColor, int shadowType,
+		const char* animInitial, const char* animFlying, const char* animFinal, const char* fxFinal);
+
 	// TheSuperHackers @bugfix QA 2026-12-28 Animation length set by game logic (pre-attack, hacking, unpacking, deploying): an FX event
 	// "AT!" with kind and frames in secondaryId. Clients played those animations at their natural speed.
 	static void captureAnimTime(uint32_t objId, AnimTimeKind kind, uint32_t frames);

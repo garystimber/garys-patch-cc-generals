@@ -2261,6 +2261,25 @@ Bool W3DModelDraw::qaAnimInfo(const char*& anim, Real& frame, Int& total, Int& m
 	return TRUE;
 }
 
+void W3DModelDraw::qaHidden(std::string& out) const
+{
+	if (!m_renderObject) { out += "none;"; return; }
+	for (Int i = 0; i < m_renderObject->Get_Num_Sub_Objects(); ++i)
+	{
+		RenderObjClass* sub = m_renderObject->Get_Sub_Object(i);
+		if (!sub) continue;
+		if (sub->Is_Hidden()) { const char* dot = strrchr(sub->Get_Name(), '.'); out += dot ? dot + 1 : sub->Get_Name(); out += ','; }
+		sub->Release_Ref();
+	}
+	out += ';';
+}
+
+void Net_QaHidden(const Drawable* draw, std::string& out)
+{
+	for (DrawModule** dm = const_cast<Drawable*>(draw)->getDrawModules(); dm && *dm; ++dm)
+		if (const W3DModelDraw* m = dynamic_cast<const W3DModelDraw*>(*dm)) m->qaHidden(out);
+}
+
 Bool Net_QaAnimInfo(const Drawable* draw, Int part, const char*& anim, Real& frame, Int& total, Int& mode)
 {
 	for (DrawModule** dm = const_cast<Drawable*>(draw)->getDrawModules(); dm && *dm; ++dm)
@@ -4054,8 +4073,36 @@ void W3DModelDraw::updateProjectileClipStatus( UnsignedInt shotsRemaining, Unsig
 	if ((getW3DModelDrawModuleData()->m_projectileBoneFeedbackEnabledSlots & (1 << slot)) == 0)
 		return; // Only if specified.
 
+#ifdef RTS_HAS_NETCODE
+	m_clipShown[2 * slot] = static_cast<UnsignedShort>(min(shotsRemaining, 0xFFFFu));
+	m_clipShown[2 * slot + 1] = static_cast<UnsignedShort>(min(maxShots, 0xFFFFu));
+#endif
 	doHideShowProjectileObjects( shotsRemaining, maxShots, slot );// Means effectively, show m of n.
 }
+
+#ifdef RTS_HAS_NETCODE
+// TheSuperHackers @feature QA 2026-12-28 See Net::NetLook.
+void W3DModelDraw::getNetLook(unsigned short clip[6], std::string& parts) const
+{
+	static_assert(WEAPONSLOT_COUNT == 3, "NetLook has three slots");
+	for (Int i = 0; i < 6; ++i)
+		if (m_clipShown[i | 1] != 0) clip[i] = m_clipShown[i];
+	if (parts.empty())
+		for (const ModelConditionInfo::HideShowSubObjInfo& info : m_subObjectVec)
+		{
+			parts += info.hide ? '-' : '+';
+			parts += info.subObjName.str();
+			parts += ';';
+		}
+}
+
+void Net_GetModelLook(const Drawable* draw, unsigned short clip[6], std::string& parts)
+{
+	for (DrawModule** dm = const_cast<Drawable*>(draw)->getDrawModulesNonDirty(); dm && *dm; ++dm)
+		if (const W3DModelDraw* m = dynamic_cast<const W3DModelDraw*>(*dm))
+			m->getNetLook(clip, parts);
+}
+#endif
 
 //-------------------------------------------------------------------------------------------------
 void W3DModelDraw::updateDrawModuleSupplyStatus( Int , Int currentSupply )

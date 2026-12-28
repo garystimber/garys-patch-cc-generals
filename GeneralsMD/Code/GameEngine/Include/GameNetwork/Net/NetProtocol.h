@@ -30,7 +30,7 @@ namespace Net
 
 // TheSuperHackers @feature QA 2026-12-16 v14 adds the match pause control messages (PauseRequest/PauseState).
 // TheSuperHackers @feature QA 2026-12-17 v15 adds MatchResult (victory/defeat/elimination) and PauseNotice::Defeated.
-static constexpr uint16_t PROTOCOL_VERSION = 16;
+static constexpr uint16_t PROTOCOL_VERSION = 17;
 
 // Transport lanes per ARCHITECTURE.md §4.
 enum Lane : uint16_t

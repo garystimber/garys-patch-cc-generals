@@ -351,6 +351,7 @@ public:
 	W3DModelDraw( Thing *thing, const ModuleData* moduleData );
 #if defined(RTS_HAS_NETCODE) && defined(RTS_TEST_API)
 	Bool qaAnimInfo(const char*& anim, Real& frame, Int& total, Int& mode) const; ///< QA Test API: animation playing now
+	void qaHidden(std::string& out) const; ///< QA Test API: hidden parts of the model
 #endif
 	// virtual destructor prototype provided by memory pool declaration
 
@@ -385,6 +386,9 @@ public:
 	virtual Bool getProjectileLaunchOffset(const ModelConditionFlags& condition, WeaponSlotType wslot, Int specificBarrelToUse, Matrix3D* launchPos, WhichTurretType tur, Coord3D* turretRotPos, Coord3D* turretPitchPos = nullptr) const override;
 	virtual void updateProjectileClipStatus( UnsignedInt shotsRemaining, UnsignedInt maxShots, WeaponSlotType slot ) override; ///< This will do the show/hide work if ProjectileBoneFeedbackEnabled is set.
 	virtual void updateDrawModuleSupplyStatus( Int maxSupply, Int currentSupply ) override; ///< This will do visual feedback on Supplies carried
+#ifdef RTS_HAS_NETCODE
+	void getNetLook(unsigned short clip[6], std::string& parts) const;	///< server: missiles left and parts switched by logic
+#endif
 	virtual void notifyDrawModuleDependencyCleared() override {}///< if you were waiting for something before you drew, it's ready now
 
 	virtual void setHidden(Bool h) override;
@@ -514,6 +518,9 @@ private:
 	TerrainTracksRenderObjClass*	m_trackRenderObject;							///< This is rendered under object
 	ParticleSystemIDVec						m_particleSystemIDs;							///< The ID numbers of the particle systems currently running.
 	std::vector<ModelConditionInfo::HideShowSubObjInfo>		m_subObjectVec;
+#ifdef RTS_HAS_NETCODE
+	UnsignedShort						m_clipShown[2 * WEAPONSLOT_COUNT] = {};	///< per slot: shots left, clip size (only slots with missiles shown on the model)
+#endif
 	Bool													m_hideHeadlights;
 	Bool													m_pauseAnimation;
 	Int														m_animationMode;

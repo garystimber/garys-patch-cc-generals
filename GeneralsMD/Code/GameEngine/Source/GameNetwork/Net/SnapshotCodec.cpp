@@ -86,7 +86,7 @@ struct PendingRecord
 {
 	uint32_t              objectID = 0;
 	SnapshotOp            op = SnapshotOp::Update;
-	uint16_t              groupMask = 0;
+	uint32_t              groupMask = 0;
 	bool                  maxHealthChanged = false;
 	bool                  ghostHasFullState = false;
 	const NetObjectState* state = nullptr;
@@ -493,9 +493,10 @@ bool NetPlayerState::operator==(const NetPlayerState& o) const
 		sciences == o.sciences;
 }
 
-uint16_t diffObjectGroups(const NetObjectState& base, const NetObjectState& cur)
+uint32_t diffObjectGroups(const NetObjectState& base, const NetObjectState& cur)
 {
-	uint16_t mask = 0;
+	uint32_t mask = 0;
+	if (!(base.look == cur.look)) mask |= GROUP_LOOK;
 	if (base.posX != cur.posX || base.posY != cur.posY || base.posZ != cur.posZ)
 		mask |= GROUP_POSITION;
 	if (base.orientation != cur.orientation)
@@ -553,6 +554,12 @@ uint32_t computeSnapshotStateHash(const std::vector<NetObjectState>& sortedObjec
 		fnvHashI32(h, obj.supplyBoxes);
 		fnvHashU64(h, obj.motion);
 		fnvHashU64(h, obj.artPose);
+		fnvHashU32(h, static_cast<uint32_t>(obj.look.tint | (obj.look.decal << 8) | (obj.look.hidden ? 1u << 15 : 0u) | (static_cast<uint32_t>(obj.look.scale) << 16)));
+		for (int i = 0; i < 3; ++i) fnvHashI32(h, obj.look.move[i]);
+		for (int i = 0; i < 2; ++i) fnvHashI32(h, obj.look.tilt[i]);
+		for (int i = 0; i < 6; ++i) fnvHashU16(h, obj.look.clip[i]);
+		fnvHashU32(h, static_cast<uint32_t>(obj.look.parts.size()));
+		for (char ch : obj.look.parts) fnvHashU8(h, static_cast<uint8_t>(ch));
 		fnvHashU32(h,obj.rally.set ? 1u : 0u);
 		if (obj.rally.set) {
 			fnvHashI32(h,obj.rally.x); fnvHashI32(h,obj.rally.y); fnvHashI32(h,obj.rally.z);
@@ -623,7 +630,8 @@ bool encodeSnapshotPayload(
 		rec.groupMask = GROUP_MASK_BASE | (cur.motion ? GROUP_MOTION : 0) | (cur.artPose ? GROUP_ART_POSE : 0) |
 			(cur.objectUpgrades.empty() ? 0 : GROUP_UPGRADES) | (cur.timers.empty() ? 0 : GROUP_TIMERS) |
 			(cur.rally.set ? GROUP_RALLY : 0) | (cur.supplyBoxes != -1 ? GROUP_SUPPLY : 0) |
-			((cur.shroudClearingRange != 0u || cur.visionSpied || cur.overridableActive) ? GROUP_VISION : 0);
+			((cur.shroudClearingRange != 0u || cur.visionSpied || cur.overridableActive) ? GROUP_VISION : 0) |
+			(cur.look == NetLook() ? 0 : GROUP_LOOK);
 		rec.maxHealthChanged = true;
 		rec.state = &cur;
 		records.push_back(rec);
@@ -695,7 +703,7 @@ bool encodeSnapshotPayload(
 				}
 				else
 				{
-					const uint16_t mask = diffObjectGroups(b, c);
+					const uint32_t mask = diffObjectGroups(b, c);
 					// If transitioning from ghost -> live, emit Update even if groupMask == 0 so client unfreezes it.
 					if (mask != 0u || b.isGhost)
 					{
@@ -817,7 +825,7 @@ bool encodeSnapshotPayload(
 		if (rec.op == SnapshotOp::Create || (rec.op == SnapshotOp::Ghost && rec.ghostHasFullState))
 			w.writeU16(s.templateID);
 
-		w.writeBits(static_cast<uint64_t>(rec.groupMask), 16);
+		w.writeBits(static_cast<uint64_t>(rec.groupMask), 17);
 
 		if (rec.groupMask & GROUP_POSITION)
 		{
@@ -898,6 +906,24 @@ bool encodeSnapshotPayload(
 			w.writeBits(static_cast<uint64_t>(range), 13);
 			w.writeBit(s.visionSpied);
 			w.writeBit(s.overridableActive);
+		}
+		if (rec.groupMask & GROUP_LOOK) {
+			const NetLook& k = s.look;
+			if (k.tint > 31u || k.decal > 15u || k.parts.size() > MAX_LOOK_PARTS_BYTES) return false;
+			w.writeBits(k.tint, 5);
+			w.writeBits(k.decal, 4);
+			w.writeBit(k.hidden);
+			w.writeBit(k.scale != 0u);
+			if (k.scale != 0u) w.writeBits(k.scale, 16);
+			w.writeBit(k.moved());
+			if (k.moved()) {
+				for (int i = 0; i < 3; ++i) w.writeSigned(k.move[i], 16);
+				for (int i = 0; i < 2; ++i) w.writeSigned(k.tilt[i], 8);
+			}
+			w.writeBit(k.hasClip());
+			if (k.hasClip()) for (int i = 0; i < 6; ++i) w.writeVarUint(k.clip[i]);
+			w.writeVarUint(static_cast<uint32_t>(k.parts.size()));
+			for (char ch : k.parts) w.writeBits(static_cast<uint8_t>(ch), 8);
 		}
 	}
 
@@ -1095,7 +1121,7 @@ bool decodeAndApplySnapshotPayload(
 		}
 
 		uint64_t groupMask = 0;
-		if (!r.readBits(16, groupMask))
+		if (!r.readBits(17, groupMask))
 			return false;
 
 		if (groupMask & GROUP_POSITION)
@@ -1202,6 +1228,40 @@ bool decodeAndApplySnapshotPayload(
 			if (!r.readBits(13, range) || !r.readBit(state.visionSpied) || !r.readBit(state.overridableActive))
 				return false;
 			state.shroudClearingRange = static_cast<uint16_t>(range);
+		}
+		if (groupMask & GROUP_LOOK) {
+			NetLook k;
+			uint64_t tint = 0, decal = 0;
+			bool scaled = false, moved = false, clip = false;
+			if (!r.readBits(5, tint) || !r.readBits(4, decal) || !r.readBit(k.hidden) || !r.readBit(scaled)) return false;
+			k.tint = static_cast<uint8_t>(tint);
+			k.decal = static_cast<uint8_t>(decal);
+			if (scaled) {
+				uint64_t scale = 0;
+				if (!r.readBits(16, scale)) return false;
+				k.scale = static_cast<uint16_t>(scale);
+			}
+			if (!r.readBit(moved)) return false;
+			if (moved) {
+				int32_t v = 0;
+				for (int i = 0; i < 3; ++i) { if (!r.readSigned(16, v)) return false; k.move[i] = static_cast<int16_t>(v); }
+				for (int i = 0; i < 2; ++i) { if (!r.readSigned(8, v)) return false; k.tilt[i] = static_cast<int8_t>(v); }
+			}
+			if (!r.readBit(clip)) return false;
+			if (clip) for (int i = 0; i < 6; ++i) {
+				uint32_t v = 0;
+				if (!r.readVarUint(v) || v > 0xFFFFu) return false;
+				k.clip[i] = static_cast<uint16_t>(v);
+			}
+			uint32_t len = 0;
+			if (!r.readVarUint(len) || len > MAX_LOOK_PARTS_BYTES || r.remainingBits() < static_cast<size_t>(len) * 8u) return false;
+			k.parts.reserve(len);
+			for (uint32_t i = 0; i < len; ++i) {
+				uint64_t ch = 0;
+				if (!r.readBits(8, ch)) return false;
+				k.parts += static_cast<char>(ch);
+			}
+			state.look = std::move(k);
 		}
 
 		if (exists)

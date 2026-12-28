@@ -22,6 +22,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace Net
@@ -106,7 +107,7 @@ uint8_t  quantizeVeterancy(int32_t level, bool* clamped = nullptr);
 // -------------------------------------------------------------------------------------------------
 // Quantized snapshot state structures (docs/STAGE3_SNAPSHOTS.md §3, §4, §5, §6).
 // -------------------------------------------------------------------------------------------------
-enum SnapshotGroupBit : uint16_t
+enum SnapshotGroupBit : uint32_t
 {
 	GROUP_POSITION        = 1u << 0,
 	GROUP_ORIENTATION     = 1u << 1,
@@ -124,6 +125,7 @@ enum SnapshotGroupBit : uint16_t
 	GROUP_RALLY           = 1u << 13,
 	GROUP_SUPPLY          = 1u << 14,
 	GROUP_VISION          = 1u << 15,
+	GROUP_LOOK            = 1u << 16, // v17
 	GROUP_MASK_BASE       = 0x01FFu // Motion defaults to zero on create.
 };
 
@@ -165,8 +167,34 @@ struct RallyPoint {
     }
 };
 
+// TheSuperHackers @feature QA 2026-12-28 v17: what game logic does to the picture of an object apart from its model state.
+// The client runs no logic, so without this disabled units kept their color, launchers kept the missiles they had fired, upgrades
+// did not change the model, and horde circles, EMP balls growing, parachutes swaying and buildings sinking were not shown.
+struct NetLook
+{
+	uint8_t  tint = 0;                  // TintStatus bits (5)
+	uint8_t  decal = 0;                 // circle on the ground: TerrainDecalType + 1, 0 = none
+	bool     hidden = false;            // hidden by logic (not by a container)
+	uint16_t scale = 0;                 // instance scale * 256, 0 = the scale of the template
+	int16_t  move[3] = {0, 0, 0};       // instance matrix: offset * 8
+	int8_t   tilt[2] = {0, 0};          // instance matrix: lowest row x, y * 127
+	uint16_t clip[6] = {0, 0, 0, 0, 0, 0}; // per weapon slot: shots left, clip size (only models that show their missiles)
+	std::string parts;                  // parts of the model switched by logic: "+NAME;-NAME;"
+
+	bool operator==(const NetLook& b) const {
+		if (tint != b.tint || decal != b.decal || hidden != b.hidden || scale != b.scale || tilt[0] != b.tilt[0] || tilt[1] != b.tilt[1]) return false;
+		for (int i = 0; i < 3; ++i) if (move[i] != b.move[i]) return false;
+		for (int i = 0; i < 6; ++i) if (clip[i] != b.clip[i]) return false;
+		return parts == b.parts;
+	}
+	bool moved() const { return move[0] || move[1] || move[2] || tilt[0] || tilt[1]; }
+	bool hasClip() const { return clip[1] || clip[3] || clip[5]; }
+};
+static constexpr size_t MAX_LOOK_PARTS_BYTES = 1024;
+
 struct NetObjectState
 {
+	NetLook look;
 	RallyPoint rally;
 	int32_t supplyBoxes = -1; // -1: not a warehouse. Empty warehouses send zero.
 	std::vector<PowerTimer> timers;
@@ -257,7 +285,7 @@ struct NetPlayerState
 };
 
 // Compute bitmask of changed groups (bits 0..9) between baseline and current quantized object states.
-uint16_t diffObjectGroups(const NetObjectState& base, const NetObjectState& cur);
+uint32_t diffObjectGroups(const NetObjectState& base, const NetObjectState& cur);
 
 // FNV-1a 32-bit state hash over sorted objects + player state (docs/STAGE3_SNAPSHOTS.md §6).
 uint32_t computeSnapshotStateHash(const std::vector<NetObjectState>& sortedObjects, const NetPlayerState& playerState);
