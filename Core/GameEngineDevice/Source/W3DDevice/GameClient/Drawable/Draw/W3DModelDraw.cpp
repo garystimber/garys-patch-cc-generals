@@ -2967,31 +2967,45 @@ static Bool turretNamesDiffer(const ModelConditionInfo* a, const ModelConditionI
 // TheSuperHackers @bugfix QA 2026-12-28 This state was used during a logic step (aiming, launching, docking...). That
 // decides in setModelState whether a later state without animation keeps the last frame: an ICBM launcher that had fired
 // drove off and stopped with its missile up. Only the server knows, so it names each state once.
-void W3DModelDraw::sendLogicSaw(const ModelConditionInfo* state) const
+void W3DModelDraw::sendLogicSaw(const ModelConditionInfo* state, bool known) const
 {
-	if (!Net::NetEventBus::isEnabled() || !(state->m_validStuff & ModelConditionInfo::TURRETS_VALID) || state->m_logicSawSent == Net::NetEventBus::modelStateRound())
+	if (!Net::NetEventBus::isEnabled() || (!known && !(state->m_validStuff & ModelConditionInfo::TURRETS_VALID)) || state->m_logicSawSent == Net::NetEventBus::modelStateRound())
 		return;
 	state->m_logicSawSent = Net::NetEventBus::modelStateRound();
 	const W3DModelDrawModuleData* d = getW3DModelDrawModuleData();
 	const ThingTemplate* tmpl = getDrawable()->getTemplate();
-	if (d->m_conditionStates.empty() || state < &d->m_conditionStates.front() || state > &d->m_conditionStates.back())
+	// A transition (a moving animation played backwards while halting) goes by the names of its two keys.
+	std::string which;
+	if (state->m_transitionSig != NO_TRANSITION)
+		which = std::string(KEYNAME(recoverSrcState(state->m_transitionSig)).str()) + '>' + KEYNAME(recoverDstState(state->m_transitionSig)).str();
+	else if (!d->m_conditionStates.empty() && state >= &d->m_conditionStates.front() && state <= &d->m_conditionStates.back())
+		which = std::to_string(state - &d->m_conditionStates.front());
+	else
 		return;
 	const ModuleInfo& mi = tmpl->getDrawModuleInfo();
 	for (Int i = 0; i < mi.getCount(); ++i)
 		if (mi.getNthData(i) == d)
 		{
-			Net::NetEventBus::captureModelState(tmpl->getName().str(), i, static_cast<int>(state - &d->m_conditionStates.front()));
+			Net::NetEventBus::captureModelState(tmpl->getName().str(), i, which.c_str());
 			return;
 		}
 }
 
-void Net_NoteLogicModelState(const char* templateName, Int module, Int state)
+void Net_NoteLogicModelState(const char* templateName, Int module, const char* which)
 {
 	const ThingTemplate* tmpl = TheThingFactory->findTemplate(templateName, FALSE);
 	if (!tmpl || module < 0 || module >= tmpl->getDrawModuleInfo().getCount())
 		return;
 	const W3DModelDrawModuleData* d = dynamic_cast<const W3DModelDrawModuleData*>(tmpl->getDrawModuleInfo().getNthData(module));
-	if (d && state >= 0 && state < static_cast<Int>(d->m_conditionStates.size()))
+	if (!d) return;
+	if (const char* to = strchr(which, '>'))
+	{
+		auto it = d->m_transitionMap.find(buildTransitionSig(NAMEKEY(AsciiString(std::string(which, to).c_str())), NAMEKEY(to + 1)));
+		if (it != d->m_transitionMap.end()) it->second.m_logicSaw = true;
+		return;
+	}
+	const Int state = atoi(which);
+	if (state >= 0 && state < static_cast<Int>(d->m_conditionStates.size()))
 		d->m_conditionStates[state].m_logicSaw = true;
 }
 #endif
@@ -3082,6 +3096,18 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 			}
 		}
 	}
+
+#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
+	// The server draws nothing, so its transitions never finish (an ambulance is still "starting to drive" when it halts) and it
+	// skips the transition that the original makes here, in the same logic step. Only the name is sent, nothing else changes.
+	if (Net::NetEventBus::isEnabled() && m_curState != nullptr && m_curState->m_transitionSig != NO_TRANSITION && m_nextState != nullptr &&
+		m_nextState->m_transitionKey != NAMEKEY_INVALID && newState->m_transitionKey != NAMEKEY_INVALID &&
+		TheGameLogic->isInGameLogicUpdate() && getDrawable()->getModelDirtyFrame() == TheGameLogic->getFrame())
+	{
+		if (const ModelConditionInfo* skipped = findTransitionForSig(buildTransitionSig(m_nextState->m_transitionKey, newState->m_transitionKey)))
+			sendLogicSaw(skipped, true);
+	}
+#endif
 
 	// get this here, before we change anything... we'll need it to pass to adjustAnimation (srj)
 	Real prevAnimFraction = getCurrentAnimFraction();

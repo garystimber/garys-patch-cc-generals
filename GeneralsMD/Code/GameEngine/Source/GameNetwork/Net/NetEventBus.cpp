@@ -313,11 +313,11 @@ void NetEventBus::captureLaserStop(uint32_t key)
 	pushEvent(NetEventKind::FX, "LZ-", nullptr, 0u, key, NetEventAudience::GLOBAL, 0);
 }
 
-void NetEventBus::captureModelState(const char* templateName, int module, int state)
+void NetEventBus::captureModelState(const char* templateName, int module, const char* state)
 {
 	if (!g_enabled || !templateName || !templateName[0])
 		return;
-	const std::string name = std::string("MS!") + templateName + '|' + std::to_string(module) + '|' + std::to_string(state);
+	const std::string name = std::string("MS!") + templateName + '|' + std::to_string(module) + '|' + state;
 	pushEvent(NetEventKind::FX, name.c_str(), nullptr, 0u, 0u, NetEventAudience::GLOBAL, 0);
 }
 

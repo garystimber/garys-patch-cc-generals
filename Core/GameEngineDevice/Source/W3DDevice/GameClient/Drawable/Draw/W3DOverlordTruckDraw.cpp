@@ -84,7 +84,9 @@ void W3DOverlordTruckDraw::doDrawModule(const Matrix3D* transformMtx)
 	if( rider && rider->getDrawable() )
 	{
 		Drawable *riderDraw = rider->getDrawable();
-		riderDraw->setColorTintEnvelope( *getDrawable()->getColorTintEnvelope() );
+		// TheSuperHackers @bugfix QA 2026-12-28 Crashed when the rider was tinted (frenzy, EMP) before its carrier ever was.
+		if ( TintEnvelope *env = getDrawable()->getColorTintEnvelope() )
+			riderDraw->setColorTintEnvelope( *env );
 
 		riderDraw->notifyDrawableDependencyCleared();
 		riderDraw->draw();

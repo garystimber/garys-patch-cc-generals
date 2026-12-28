@@ -395,7 +395,7 @@ public:
 	virtual void replaceModelConditionState(const ModelConditionFlags& c) override;
 	virtual void replaceIndicatorColor(Color color) override;
 #if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
-	void sendLogicSaw(const ModelConditionInfo* state) const;
+	void sendLogicSaw(const ModelConditionInfo* state, bool known = false) const;
 #endif
 	virtual Bool handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse, const FXList* fxl, Real weaponSpeed, const Coord3D* victimPos, Real damageRadius) override;
 	virtual Int getBarrelCount(WeaponSlotType wslot) const override;

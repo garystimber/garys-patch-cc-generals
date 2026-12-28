@@ -100,7 +100,7 @@ public:
 
 	// Model states the game logic has looked at, once each per round ("MS!<template>|<draw module>|<state>", see
 	// W3DModelDraw::sendLogicSaw). A new round starts with a match and when somebody joins a running one.
-	static void captureModelState(const char* templateName, int module, int state);
+	static void captureModelState(const char* templateName, int module, const char* state); // number, or "FROMKEY>TOKEY" for a transition
 	static unsigned modelStateRound();
 	static void nextModelStateRound();
 	static void drainEvents(std::vector<CapturedNetEvent>& outEvents);

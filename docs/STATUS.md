@@ -567,8 +567,7 @@ copies them into its players, disconnects and leaves through `GameLogic::clearGa
 skirmish score screen. Exit closes the client; Save Replay copies the replay received from the server (see "Replays"). Verified in workshop:
 Easy AI 15 units / 4 lost / 6 buildings / 300 supplies, Workshop 4 destroyed; protocol tests pass (round-trip, truncation, bad count).
 
-**Still open:** rare particle modules (Particle Uplink,
-Firestorm, WaveGuide, FlightDeck).
+**Still open:** rare particle modules (WaveGuide, FlightDeck).
 
 ## Client against original: animations, beams, sounds, particles (Claude, 2026-12-28)
 Method: the same spawn/attack/damage orders go to our dedicated server + client and to a single-player match in the same test
@@ -594,9 +593,8 @@ Results (same = same model states on client and server; animations compared with
 | Contra attacks | 759-762 of 774; rest are one-tick differences and the Angry Mob |
 | Without Contra: units / buildings | 1143/1143 and 626/626 |
 
-Known leftovers: ambulances (Boss, SupW Medic) hold another still frame while damaged; random idle and death variants differ by
-chance. Not checked: 12 special abilities that refused the test order; the firestorm effect is fixed in code but was not looked at
-(GPS scrambler, leaflets, nuclear missile and Spectre match). `AmericaAircraftCarrier` (campaign prop) crashes on land, in the original path too.
+Known leftovers: random idle, walk and death variants differ by chance. `AmericaAircraftCarrier` and the `CINE_` infantry (campaign
+props) crash when spawned by hand, in the original path too. Ambulances, the 12 special abilities and the firestorm: see the third pass.
 Release builds, 4 players on Twilight Flame with Contra, 20000 ticks: 0 hash mismatches on 32 and 64 bit, all events together about
 1.7 KB/s per client, server tick 3 ms on average. Replays play back without a CRC mismatch (without the mod they fail, as they must).
 
@@ -614,10 +612,30 @@ Found and fixed:
 - **Ropes of a helicopter combat drop** (FX events `RP+` / `RP-`), moved on the client as in `ChinookCombatDropState`.
 
 Known differences left: before its first shot the original shows the muzzle flash part of some tanks (Scorpion, MARP, a few Gattlings)
-all the time; ours hides it. Not staged: poison, frenzy and subdual tints, sinking of collapsing buildings (same code path as the others).
+all the time; ours hides it. Tints and collapsing buildings: see the third pass.
 Results after it: Contra buildings 1206/1206, units 1537/1537 on repeat, attacks 759 of 774, without Contra 1143/1143 and 626/626; the battle shows
 no difference in tint, decal, scale, lift, tilt, opacity or hidden state. Release builds, 32 and 64 bit: 0 hash mismatches with 120 ms lag
 and a rejoin, about 3 KB/s per client, server tick 1.3 ms on average, replays clean (without the mod they fail, as they must).
+
+### Third pass: what the second one left open (v0.1.19; protocol stays 17)
+Found and fixed:
+- **Client crash, present in v0.1.18:** an Overlord type tank or truck whose turret or rider gets a colour (frenzy, EMP) before the
+  carrier ever had one crashed the client (null `TintEnvelope` in `W3DOverlordTankDraw` / `W3DOverlordTruckDraw`; the aircraft
+  version already checked). A staged scene crashes the old code at that line and runs through with the fix.
+- **Ambulance pose** (Boss, SupW Medic): the server draws nothing, so its model transitions never finish and it skipped the "coming
+  to a halt" one the original makes. It now names that transition to the clients (`MS!...|FROM>TO`). Same frame by frame as the original.
+
+Checked, no fault found:
+- The 12 special abilities (21 unit and power combinations): all fire, same states and animations. The earlier "refusals" were the test's
+  weak target dying before the order arrived.
+- By picture and by value: firestorm, frenzy, poison (without Contra; no playable Contra unit can be poisoned), subdual and disabled
+  tints, four collapsing buildings.
+- EMP sparks: fewer on the client only where the victim dies in the same blast, so there is nothing left to attach them to.
+- Looping ambient sounds restart all the time only while the window is in the background (muted), as in the original.
+
+Regression: Contra buildings 1206/1206, units 321/321 on repeat of all flagged ones, attacks 761 and 764 of 774, without Contra 1143/1143
+and 626/626, protocol tests pass. Release builds, 32 and 64 bit, 11000 ticks with 120 ms lag and a rejoin: 0 hash mismatches, replays clean
+(without the mod they fail, as they must).
 
 ## Unit audit: aiming down, firing animations (Claude, 2026-12-28)
 Reported: sound tanks and their base defence never hit lower targets; infantry "stops and lags" in fights.

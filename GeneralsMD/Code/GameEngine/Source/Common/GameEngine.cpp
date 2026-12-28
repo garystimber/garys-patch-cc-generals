@@ -1139,7 +1139,7 @@ struct NetDebris
 static std::vector<NetDebris> s_netDebris;	// same: the model of a piece of wreckage that is not here yet
 static bool dressNetDebris(const NetDebris& d);
 
-extern void Net_NoteLogicModelState(const char* templateName, Int module, Int state);	// W3DModelDraw.cpp
+extern void Net_NoteLogicModelState(const char* templateName, Int module, const char* state);	// W3DModelDraw.cpp
 static void playNetBeam(const std::string& name, const Net::NetEvent& ev, Coord3D pos)
 {
 	const uint32_t key = ev.hasSecondaryId ? ev.secondaryId : 0u;
@@ -1379,7 +1379,7 @@ static void playNetworkEvents(Net::NetClient& client, double frame)
 				const size_t a = name.find('|');
 				const size_t b = a == std::string::npos ? a : name.find('|', a + 1);
 				if (b != std::string::npos)
-					Net_NoteLogicModelState(name.substr(3, a - 3).c_str(), atoi(name.c_str() + a + 1), atoi(name.c_str() + b + 1));
+					Net_NoteLogicModelState(name.substr(3, a - 3).c_str(), atoi(name.c_str() + a + 1), name.c_str() + b + 1);
 				break;
 			}
 			if (name.compare(0, 3, "AT!") == 0)
