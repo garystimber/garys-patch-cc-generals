@@ -110,6 +110,7 @@ void NetClient::clearSnapshotState()
 	}
 	m_snapRingHead = 0;
 	m_worldObjects.clear();
+	m_skippedWorlds.clear();
 	m_playerState = NetPlayerState{};
 	m_hasValidBaseline = false;
 	m_appliedFrame = 0;
@@ -744,6 +745,11 @@ void NetClient::poll()
 									if (hashOk)
 									{
 										storeBaseline(hdr.serverFrame, workObjects, workPlayer);
+										if (m_hasValidBaseline && m_snapshotSequence != m_takenSequence)
+										{
+											if (m_skippedWorlds.size() >= 8u) m_skippedWorlds.erase(m_skippedWorlds.begin());
+											m_skippedWorlds.push_back({m_appliedFrame, std::move(m_worldObjects)});
+										}
 										m_worldObjects = std::move(workObjects);
 										m_playerState = std::move(workPlayer);
 										m_appliedFrame = hdr.serverFrame;

@@ -904,6 +904,8 @@ int DedicatedServer::run()
 		{
 			netServer.sendSnapshots(static_cast<uint32_t>(currentFrame));
 		}
+		else if (netServerActive && ((currentFrame + 1) % snapIntervalFrames) == 0)
+			netServer.rememberFlights(static_cast<uint32_t>(currentFrame));
 		// TheSuperHackers @feature QA 2026-12-17 End of match: eliminations and victory/defeat, sent to the clients.
 		if (netServerActive)
 			netServer.checkMatchOutcome(static_cast<uint32_t>(currentFrame));

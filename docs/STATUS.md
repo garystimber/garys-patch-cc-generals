@@ -746,7 +746,17 @@ tank sniper, no other of the 283 Contra missile objects (Helix nuclear bomb test
 | gone before the impact, worst tenth | 3.3 ticks | 0.2 ticks |
 
 Aircraft target with 120 ms lag, 28443 shots: 2.6 / 6.8 degrees, same timing. No change of protocol, data hash or match result (same CRC); v0.1.21 and the
-new version play together both ways. Still rough: near-vertical dives and fast turns are up to about 25 degrees off for a moment; 0.3 percent of the shots in that run never appeared (very short flights, cause not proven). Tool: `ws.trace {on, path}` writes every projectile on every tick, on the server and in the window.
+new version play together both ways. Tool: `ws.trace {on, path}` writes every projectile on every tick, on the server and in the window.
+
+**Leftovers of v0.1.22 fixed (2026-12-30, after the release):**
+- Direction in dives and sharp turns: `tilt` is seven degrees coarse near the vertical and snapshots come every second tick. Projectiles now
+  carry their exact roll and pitch, and heading and pitch of the tick between, in the two joint slots of `artPose` that only turrets used
+  (`packFlight`, `PresentationTrack::flight`). No new protocol: v0.1.21 and v0.1.22 ignore the slots.
+- Shots that never appeared: after a long frame only the newest snapshot counted, so shells that came and went meanwhile were lost
+  (`NetClient::takeSkippedWorlds`), or hidden at once when the hit arrived in the same frame.
+- Same tests as above, worst moment of each flight against the server direction interpolated between ticks: typical 1.7 degrees (2.0 before),
+  worst tenth 2.3 (9.3 before); aircraft and 120 ms lag 1.6 and 1.9 (2.5 and 6.2 before). Not drawn: 13 of 6896 and 45 of 28328, each of
+  them flew entirely between two frames of the window (the test makes 50 units at once and the window stutters).
 
 ## Unit audit: aiming down, firing animations (Claude, 2026-12-28)
 Reported: sound tanks and their base defence never hit lower targets; infantry "stops and lags" in fights.

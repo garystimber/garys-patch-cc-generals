@@ -26,6 +26,7 @@
 #include "GameNetwork/Net/SnapshotCodec.h"
 
 #include <array>
+#include <utility>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -99,6 +100,9 @@ public:
 	uint32_t eventTotalCount() const { return m_eventTotalCount; }
 	const std::vector<NetObjectState>& worldObjects() const { return m_worldObjects; }
 	const NetPlayerState& playerState() const { return m_playerState; }
+	// Worlds that a newer one replaced before the picture asked for them (long frames), oldest first.
+	struct SkippedWorld { uint32_t frame = 0; std::vector<NetObjectState> objects; };
+	std::vector<SkippedWorld> takeSkippedWorlds() { m_takenSequence = m_snapshotSequence; return std::exchange(m_skippedWorlds, {}); }
 	const std::vector<DebugObjectEntry>& ownDebugObjects() const { return m_ownObjects; }
 
 	// TheSuperHackers @feature QA 2026-12-16 Dota-style match pause. The server decides; the client asks
@@ -224,6 +228,8 @@ private:
 	bool                        m_hasValidBaseline = false;
 	uint32_t                    m_appliedFrame = 0;
 	uint64_t                    m_snapshotSequence = 0;
+	uint64_t                    m_takenSequence = 0;
+	std::vector<SkippedWorld>   m_skippedWorlds;
 	uint32_t                    m_nextLogFrame = 300;
 	uint32_t                    m_hashChecks = 0;
 	uint32_t                    m_hashMismatches = 0;

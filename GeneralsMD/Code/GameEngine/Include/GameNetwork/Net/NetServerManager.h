@@ -88,6 +88,7 @@ public:
 	// TheSuperHackers @feature S3-02 Send quantized full/delta snapshots to all connected clients on Lane 3.
 	// onlyWithoutBaseline: send only to clients that have not acked any snapshot yet (rejoin during a pause).
 	void sendSnapshots(uint32_t serverFrame, bool onlyWithoutBaseline = false);
+	void rememberFlights(uint32_t serverFrame); // on the ticks between snapshots
 	bool anyClientWithoutBaseline() const;
 
 	// TheSuperHackers @feature S3-02 Log per-client snapshot rate, avg/max bytes, and KB/s over the last window.

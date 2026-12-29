@@ -1642,6 +1642,23 @@ void NetServerManager::handleSnapshotAck(HSteamNetConnection hConn, const uint8_
 }
 
 // TheSuperHackers @feature S3-02/S4-02 Extract quantized NetObjectState for a single world object.
+// TheSuperHackers @bugfix QA 2026-12-30 Missiles turn up to 80 degrees in one tick, snapshots come every second one: remember
+// where they pointed in between.
+struct FlightBefore { float yaw, pitch; };
+static std::unordered_map<uint32_t, FlightBefore> s_flightsBefore;
+static uint32_t s_flightsBeforeFrame = 0;
+
+static float pitchOf(const Matrix3D& m) { return std::asin(std::max(-1.0f, std::min(1.0f, -m[2][0]))); }
+
+void NetServerManager::rememberFlights(uint32_t serverFrame)
+{
+	s_flightsBefore.clear();
+	s_flightsBeforeFrame = serverFrame;
+	for (const Object* obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
+		if (obj->isKindOf(KINDOF_PROJECTILE))
+			s_flightsBefore[static_cast<uint32_t>(obj->getID())] = { static_cast<float>(obj->getOrientation()), pitchOf(*obj->getTransformMatrix()) };
+}
+
 void NetServerManager::extractSingleObject(const Object* obj, NetObjectState& s)
 {
 	s = NetObjectState{};
@@ -1812,6 +1829,14 @@ void NetServerManager::extractSingleObject(const Object* obj, NetObjectState& s)
 			const Real move[3] = { m.Get_X_Translation(), m.Get_Y_Translation(), m.Get_Z_Translation() };
 			for (int i = 0; i < 3; ++i) k.move[i] = static_cast<int16_t>(std::max(-32767L, std::min(32767L, std::lround(move[i] * 8.0f))));
 			for (int i = 0; i < 2; ++i) k.tilt[i] = static_cast<int8_t>(std::max(-127L, std::min(127L, std::lround(m[2][i] * 127.0f))));
+			// The tilt is seven degrees coarse near the vertical.
+			if (s.artPose == 0 && (obj->isKindOf(KINDOF_PROJECTILE) || obj->getProjectileUpdateInterface()))
+			{
+				const auto before = TheGameLogic->getFrame() == s_flightsBeforeFrame + 1u ? s_flightsBefore.find(s.objectID) : s_flightsBefore.end();
+				const bool known = before != s_flightsBefore.end() && drawable->isInstanceIdentity();
+				s.artPose = packFlight(static_cast<float>(std::atan2(m[2][1], m[2][2])), pitchOf(m), known,
+					known ? before->second.yaw : 0.0f, known ? before->second.pitch : 0.0f);
+			}
 		}
 		Net_GetModelLook(drawable, k.clip, k.parts);
 		if (k.parts.size() > MAX_LOOK_PARTS_BYTES) k.parts.clear();

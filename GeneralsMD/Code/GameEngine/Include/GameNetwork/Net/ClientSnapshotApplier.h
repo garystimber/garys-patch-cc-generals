@@ -61,7 +61,7 @@ public:
 	Object* topDisplayContainerOf(Object* obj) const;
 
 	// Apply the latest snapshot held by client if newer than the last applied sequence.
-	void applyIfNeeded(const NetClient& client);
+	void applyIfNeeded(NetClient& client);
 	bool runLifecycleRegression();
 	static ClientSnapshotApplier& instance();
 	double renderFrame() const { return m_renderFrame; }
@@ -146,7 +146,7 @@ private:
 	static void showDamageState(Object* obj, Drawable* draw, ProxyRecord& rec, uint32_t tick);
 	static bool s_deferDamageVisuals;
 	bool m_shotsMarked = false; // the server marks the shots of the selected weapon (v0.1.17+); older ones: use the FIRING flags
-	void applyObjects(const std::vector<NetObjectState>& objs, uint32_t tick, int viewer);
+	void applyObjects(const std::vector<NetObjectState>& objs, uint32_t tick, int viewer, bool onlyFlights = false);
 	void applyObjectState(Object* obj, ProxyRecord& rec, const NetObjectState& state, bool isNew, int viewer);
 	void applyPlayerState(const NetClient& client, const NetPlayerState& ps);
 	void logPeriodicStats(const NetClient& client, uint32_t serverFrame) const;

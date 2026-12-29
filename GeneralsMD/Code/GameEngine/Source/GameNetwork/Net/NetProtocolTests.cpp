@@ -1056,6 +1056,20 @@ static void testPresentationTiming()
 	EXPECT_TRUE(joints.joint(3,1,y,p) && y==-.5f && p==.25f);
 	EXPECT_TRUE(!joints.joint(5,1,y,p));
 	EXPECT_TRUE(joints.joint(8,0,y,p) && y==-3.12f);
+	{
+		// A missile that goes over the top: straight up on the tick between two snapshots.
+		Net::PresentationTrack arc;
+		Net::RenderPose at{};
+		arc.push(2,{0,0,0,0.f},false,0,0,0,Net::packFlight(0.f,-1.2f,false,0,0));
+		arc.push(4,{0,0,0,3.14159f},false,0,0,0,Net::packFlight(3.14159f,-1.2f,true,0.f,-1.5f));
+		EXPECT_TRUE(arc.flight(2,at) && std::abs(at.pitch+1.2f)<.001f && std::abs(at.yaw)<.001f);
+		EXPECT_TRUE(arc.flight(3,at) && std::abs(at.pitch+1.5f)<.002f);
+		EXPECT_TRUE(arc.flight(2.5,at) && std::abs(at.pitch+1.35f)<.01f);
+		EXPECT_TRUE(arc.flight(4,at) && std::abs(at.pitch+1.2f)<.001f && std::abs(std::abs(at.yaw)-3.14159f)<.001f);
+		Net::PresentationTrack level;
+		level.push(2,{0,0,0,1.f},false);
+		EXPECT_TRUE(!level.flight(2,at));
+	}
 	Net::PresentationTrack track;
 	Net::RenderPose pose{}, rate{};
 	EXPECT_TRUE(!track.stateAt(0));

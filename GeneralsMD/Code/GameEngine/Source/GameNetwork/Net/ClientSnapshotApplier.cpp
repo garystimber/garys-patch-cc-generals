@@ -245,7 +245,7 @@ bool ClientSnapshotApplier::eventOrigin(uint32_t id, uint32_t tick, RenderPose& 
 bool ClientSnapshotApplier::renderJoint(uint32_t id, int slot, float& yaw, float& pitch) const
 {
 	const auto it = m_proxies.find(id);
-	return it != m_proxies.end() && !it->second.isGhost && !it->second.hiddenByContainer &&
+	return it != m_proxies.end() && !it->second.isGhost && !it->second.hiddenByContainer && !it->second.flies &&
 		it->second.track.joint(m_renderFrame, slot, yaw, pitch);
 }
 
@@ -254,6 +254,7 @@ bool ClientSnapshotApplier::renderPose(uint32_t id, RenderPose& pose, RenderPose
 	const auto it = m_proxies.find(id);
 	if (it == m_proxies.end() || it->second.isGhost || it->second.hiddenByContainer || !it->second.track.sample(m_renderFrame, pose, rate))
 		return false;
+	if (it->second.flies) it->second.track.flight(m_renderFrame, pose);
 	if (it->second.landed) it->second.track.coast(m_renderFrame, pose);
 	return true;
 }
@@ -514,7 +515,8 @@ void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, cons
 		{
 			rec.look = state.look;
 			// On screen with the model state of the same tick (a missile leaves the launcher when the shot is seen).
-			if (isNew || state.isGhost || state.containedBy != 0u || !rec.hasDisplayedSample || rec.looks.size() > 64u)
+			// Shells hide after the hit: never before the picture has reached it, even when both arrive in the same frame.
+			if (isNew || state.isGhost || state.containedBy != 0u || (!rec.hasDisplayedSample && !rec.flies) || rec.looks.size() > 64u)
 			{
 				rec.looks.clear();
 				showLook(obj, draw, rec, state.look);
@@ -1085,7 +1087,7 @@ void ClientSnapshotApplier::updatePresentationStates()
 	}
 }
 
-void ClientSnapshotApplier::applyIfNeeded(const NetClient& client)
+void ClientSnapshotApplier::applyIfNeeded(NetClient& client)
 {
 	if (!TheGameLogic || !TheGameLogic->isInGame() || !client.hasValidBaseline())
 		return;
@@ -1132,6 +1134,10 @@ void ClientSnapshotApplier::applyIfNeeded(const NetClient& client)
 	m_lastAppliedSeq = seq;
 	m_recentOrigins.expire(m_renderFrame);
 
+	// TheSuperHackers @bugfix QA 2026-12-30 After a long frame only the newest world counted: shells that came and went meanwhile
+	// were never seen, and longer flights lost the turns between.
+	for (const NetClient::SkippedWorld& world : client.takeSkippedWorlds())
+		if (world.frame + 12.0 > m_renderFrame) applyObjects(world.objects, world.frame, client.realPlayerIndex(), true);
 	applyObjects(client.worldObjects(),client.appliedFrame(),client.realPlayerIndex());
 	// Flush destroyed proxies immediately so high-FPS render frames never draw/query onDelete()'d modules.
 	TheGameLogic->processDestroyList();
@@ -1246,7 +1252,7 @@ void ClientSnapshotApplier::updateFlights()
 	if (removed) TheGameLogic->processDestroyList();
 }
 
-void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs, uint32_t tick, int viewer)
+void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs, uint32_t tick, int viewer, bool onlyFlights)
 {
 	std::unordered_set<uint32_t> seenIds;
 	m_applyTick = tick;
@@ -1255,6 +1261,11 @@ void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs
 
 	for (const NetObjectState& state : objs)
 	{
+		if (onlyFlights)
+		{
+			const ThingTemplate* type = TheThingFactory ? TheThingFactory->findByTemplateID(state.templateID) : nullptr;
+			if (!type || !type->isKindOf(KINDOF_PROJECTILE) || state.isGhost || state.containedBy != 0u) continue;
+		}
 		Net::traceStep("apply",state.objectID,state.templateID);
 		seenIds.insert(state.objectID);
 
@@ -1377,6 +1388,8 @@ void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs
 			rec.hasDisplayedSample = false;
 		}
 	}
+
+	if (onlyFlights) return;
 
 	// Remove proxies that are no longer in the snapshot (no death FX/OCL side effects).
 	for (auto it = m_proxies.begin(); it != m_proxies.end(); )

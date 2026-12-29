@@ -42,6 +42,49 @@ inline bool unpackJoint(uint64_t bits, int slot, float& yaw, float& pitch) {
     yaw=angle(word); pitch=angle(word>>15); return true;
 }
 
+// Orientation as heading, pitch and roll (Rz * Ry * Rx) and as a quaternion, for things that also fly steeply.
+struct Turn {
+    double w=1, x=0, y=0, z=0;
+    static Turn of(double yaw, double pitch, double roll) {
+        const double cy=std::cos(yaw/2), sy=std::sin(yaw/2), cp=std::cos(pitch/2), sp=std::sin(pitch/2), cr=std::cos(roll/2), sr=std::sin(roll/2);
+        return {cr*cp*cy+sr*sp*sy, sr*cp*cy-cr*sp*sy, cr*sp*cy+sr*cp*sy, cr*cp*sy-sr*sp*cy};
+    }
+    Turn then(const Turn& b) const { // b first, then this
+        return {w*b.w-x*b.x-y*b.y-z*b.z, w*b.x+x*b.w+y*b.z-z*b.y, w*b.y-x*b.z+y*b.w+z*b.x, w*b.z+x*b.y-y*b.x+z*b.w};
+    }
+    void nose(double& nx, double& ny, double& nz) const { nx=1-2*(y*y+z*z); ny=2*(x*y+w*z); nz=2*(x*z-w*y); }
+    static Turn between(const Turn& a, Turn b, double t) {
+        double dot=a.w*b.w+a.x*b.x+a.y*b.y+a.z*b.z;
+        if (dot<0) { dot=-dot; b={-b.w,-b.x,-b.y,-b.z}; }
+        double ka=1-t, kb=t;
+        if (dot<0.9995) { const double angle=std::acos(dot), s=std::sin(angle); ka=std::sin((1-t)*angle)/s; kb=std::sin(t*angle)/s; }
+        Turn r{ka*a.w+kb*b.w, ka*a.x+kb*b.x, ka*a.y+kb*b.y, ka*a.z+kb*b.z};
+        const double n=std::sqrt(r.w*r.w+r.x*r.x+r.y*r.y+r.z*r.z);
+        return {r.w/n, r.x/n, r.y/n, r.z/n};
+    }
+    // The shortest turn that brings the nose to this heading and pitch.
+    Turn pointed(double yaw, double pitch) const {
+        double ax, ay, az; nose(ax,ay,az);
+        const double bx=std::cos(pitch)*std::cos(yaw), by=std::cos(pitch)*std::sin(yaw), bz=-std::sin(pitch);
+        const double d=1+ax*bx+ay*by+az*bz;
+        if (d<0.001) return *this;
+        const double n=std::sqrt(2*d);
+        return Turn{d/n, (ay*bz-az*by)/n, (az*bx-ax*bz)/n, (ax*by-ay*bx)/n}.then(*this);
+    }
+    void write(RenderPose& p) const {
+        const double s=2*(w*y-x*z);
+        p.yaw=float(std::atan2(2*(w*z+x*y),1-2*(y*y+z*z)));
+        p.pitch=float(std::asin(s>1 ? 1 : s<-1 ? -1 : s));
+        p.roll=float(std::atan2(2*(w*x+y*z),1-2*(x*x+y*y)));
+    }
+};
+
+// Missiles have no turret: their two joint slots carry the exact roll and pitch of the snapshot and heading and pitch of the tick before.
+// Older clients ignore both, older servers send neither.
+inline uint64_t packFlight(float roll, float pitch, bool hasBefore, float yawBefore, float pitchBefore) {
+    return packJoint(0,roll,pitch) | (hasBefore ? packJoint(1,yawBefore,pitchBefore) : 0);
+}
+
 // A held model condition is not a continuous flash. Expire on render time
 // even if no new snapshot arrives. Each channel re-arms independently.
 struct FlashPulses {
@@ -151,6 +194,26 @@ struct PresentationTrack {
             }
             break;
         }
+        return true;
+    }
+    // The exact way a missile points (packFlight). False without it: the pose of sample() stays.
+    bool flight(double frame, RenderPose& out) const {
+        const Sample* a=stateAt(frame);
+        float roll, pitch, yaw;
+        if (!a || !unpackJoint(a->artPose,0,roll,pitch)) return false;
+        Turn turn=Turn::of(a->pose.yaw,pitch,roll);
+        if (frame>a->frame && a!=&samples[count-1]) {
+            const Sample& b=a[1];
+            if (!unpackJoint(b.artPose,0,roll,pitch)) return false;
+            const Turn end=Turn::of(b.pose.yaw,pitch,roll);
+            const double span=b.frame-a->frame, t=frame-a->frame;
+            if (span>1 && unpackJoint(b.artPose,1,yaw,pitch)) {
+                const Turn before=Turn::between(turn,end,(span-1)/span).pointed(yaw,pitch);
+                turn=t<span-1 ? Turn::between(turn,before,t/(span-1)) : Turn::between(before,end,t-(span-1));
+            }
+            else turn=Turn::between(turn,end,t/span);
+        }
+        turn.write(out);
         return true;
     }
     // Something that left the world after the newest sample: go straight on.
