@@ -480,6 +480,14 @@ void GameEngine::init()
 
 
 		DEBUG_ASSERTCRASH(TheWritableGlobalData,("TheWritableGlobalData expected to be created"));
+
+		// TheSuperHackers @bugfix QA 2026-12-29 Mount the -mod archives before the first INI file is read. GameData.ini of the
+		// original game was read first and that of the mod on top of it, so everything the mod had removed stayed active: with
+		// Contra X propaganda towers and laser marked targets still gave the rate of fire bonuses of Zero Hour (25%, 25%, 50%)
+		// besides the damage bonuses of the mod. The original with the mod in its folder only ever reads the file of the mod.
+		CommandLine::parseCommandLineForEngineInit();
+		TheArchiveFileSystem->loadMods();
+
 		initSubsystem(TheWritableGlobalData, "TheWritableGlobalData", TheWritableGlobalData, &xferCRC, "Data\\INI\\Default\\GameData", "Data\\INI\\GameData");
 		TheWritableGlobalData->parseCustomDefinition();
 
@@ -497,20 +505,8 @@ void GameEngine::init()
 		ini.loadFileDirectory( "Data\\INI\\GameDataDebug", INI_LOAD_OVERWRITE, nullptr );
 	#endif
 
-		// special-case: parse command-line parameters after loading global data
-		CommandLine::parseCommandLineForEngineInit();
-
-		TheArchiveFileSystem->loadMods();
-
-		// TheSuperHackers @bugfix QA 2026-12-19 GameData.ini was parsed before the -mod archives were mounted,
-		// so a mod's GameData (Contra: MaxCameraHeight 403, MinCameraHeight 70, gameplay tunings) never applied.
-		// Re-read it now that the mod overrides the file, then re-apply the command line on top as before.
-		if (TheGlobalData->m_modDir.isNotEmpty() || TheGlobalData->m_modBIG.isNotEmpty())
-		{
-			ini.loadFileDirectory( "Data\\INI\\GameData", INI_LOAD_OVERWRITE, nullptr );
-			CommandLine::reapplyCommandLineForEngineInit();
-			TheWritableGlobalData->parseCustomDefinition();
-		}
+		// special-case: the command-line parameters go on top of the global data
+		CommandLine::reapplyCommandLineForEngineInit();
 
 		// TheSuperHackers @feature QA 2026-12-20 Client camera zoom-out from the launcher, on top of the final GameData.
 		if (CommandLine::getCameraHeightScale() > 1.0f)

@@ -711,6 +711,21 @@ Nickname, game folder, last server, resolution, window mode, languages and zoom 
 also looks into older versions unpacked next to it. Tested: 12 cases (deleted, damaged and read-only files among them) and the real
 updater of v0.1.12 updating to the new launcher.
 
+### Hard bot check + leftover Zero Hour bonuses with a mod (2026-12-29, night)
+Reported: the hard bot is far too strong.
+- **Bug fixed (`GameEngine::init`).** With `-mod`, the `GameData.ini` of Zero Hour was read first and that of the mod on top, so everything
+  the mod had removed stayed active. Contra X: propaganda tower +25 % rate of fire, upgraded tower +25 %, laser marked target +50 %, besides
+  the damage bonuses of Contra (upgraded tower 2.25x damage per second instead of 1.5x, marked target 2x instead of 1.33x). It helped both
+  sides. The mod archives are now mounted before the first INI file. Protocol and data hash stay the same: v0.1.20 clients can join a new
+  host, the host decides. Contra replays recorded up to v0.1.20 may leave sync in newer versions.
+- **Proof.** Bot matches recorded by our server (`-mod`), replayed headless by the untouched community engine (upstream `47efd78`) in a
+  linked copy of the game folder with Contra's archives in it and without the loose `Data\Scripts`: before the fix out of sync at about
+  frame 8400, after it 8 of 8 matches (12000-18000 frames, 12 generals, 2 maps, up to 4 bots of all three levels) equal to the end.
+  Vanilla was equal before as well.
+- **The rest is Contra.** Its AI scripts have a group "AI Cheats": 2500 every 15 s while the bot has less than 5000, plus the price of many
+  buildings. Free money measured in 8 minutes: easy 31000-37000, medium 54000-79000, hard 62000-84000. Medium is close to hard by design
+  of the mod. We change nothing here.
+
 ## Unit audit: aiming down, firing animations (Claude, 2026-12-28)
 Reported: sound tanks and their base defence never hit lower targets; infantry "stops and lags" in fights.
 - **Sonic Centurion / Sonic Turret.** `MissileAIUpdate` only tilted a launch upwards. Straight-flying projectiles (no target
