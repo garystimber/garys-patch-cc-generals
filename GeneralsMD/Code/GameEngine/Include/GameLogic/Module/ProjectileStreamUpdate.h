@@ -59,6 +59,10 @@ public:
 	void setPosition( const Coord3D *newPosition );						///< I need to exist at the place I want to draw since only (near) on screen Drawables get updated
 
 	virtual UpdateSleepTime update() override;
+#ifdef RTS_HAS_NETCODE
+	/// Net client: no logic runs here, so shots are reported by their events. sameTarget: the target did not jump since the last shot.
+	void mirrorProjectile( ObjectID sourceID, ObjectID newID, Bool sameTarget );
+#endif
 
 protected:
 

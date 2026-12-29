@@ -1794,9 +1794,21 @@ void NetServerManager::extractSingleObject(const Object* obj, NetObjectState& s)
 		const Real scale = drawable->getInstanceScale();
 		if (std::fabs(scale - obj->getTemplate()->getAssetScale()) > 0.002f)
 			k.scale = static_cast<uint16_t>(std::max(1L, std::min(65535L, std::lround(scale * 256.0f))));
-		if (!drawable->isInstanceIdentity())
+		// TheSuperHackers @bugfix QA 2026-12-30 Group 1 is only the heading. Missiles, shells, bombs and debris also climb, dive and
+		// tumble: players saw them fly level all the way.
+		const Matrix3D& body3D = *obj->getTransformMatrix();
+		const bool leans = std::fabs(body3D[2][0]) > 0.004f || std::fabs(body3D[2][1]) > 0.004f;
+		if (leans || !drawable->isInstanceIdentity())
 		{
-			const Matrix3D& m = *drawable->getInstanceMatrix();
+			Matrix3D m(true);
+			if (leans)
+			{
+				Matrix3D turn = body3D;
+				turn.Set_Translation(Vector3(0.0f, 0.0f, 0.0f));
+				m.Rotate_Z(-obj->getOrientation());
+				m.postMul(turn);
+			}
+			if (!drawable->isInstanceIdentity()) m.postMul(*drawable->getInstanceMatrix());
 			const Real move[3] = { m.Get_X_Translation(), m.Get_Y_Translation(), m.Get_Z_Translation() };
 			for (int i = 0; i < 3; ++i) k.move[i] = static_cast<int16_t>(std::max(-32767L, std::min(32767L, std::lround(move[i] * 8.0f))));
 			for (int i = 0; i < 2; ++i) k.tilt[i] = static_cast<int8_t>(std::max(-127L, std::min(127L, std::lround(m[2][i] * 127.0f))));

@@ -50,6 +50,9 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/TerrainLogic.h"
+#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
+#include "GameNetwork/Net/ClientSnapshotApplier.h"
+#endif
 
 
 //------------------------------------------------------------------------------ Performance Timers
@@ -2237,6 +2240,26 @@ Bool ParticleSystem::update( Int localPlayerIndex  )
 	return true;
 }
 
+#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
+// ------------------------------------------------------------------------------------------------
+/** TheSuperHackers @bugfix QA 2026-12-30 The picture of a net client runs a few ticks behind the positions received: the smoke
+	of a missile was ahead of the missile. */
+// ------------------------------------------------------------------------------------------------
+Bool ParticleSystem::followNetPicture( const Object *obj )
+{
+	if (obj == nullptr || TheGlobalData->m_connectAddr.isEmpty() || m_controlParticle)
+		return FALSE;
+	Matrix3D onScreen(true);
+	if (!Net::ClientSnapshotApplier::instance().drawnTransform( obj, onScreen, false ))
+		return FALSE;
+	applyParentTransform( onScreen );
+	const Vector3 at = onScreen.Get_Translation();
+	m_lastPos = m_pos;
+	m_pos.set( at.X, at.Y, at.Z );
+	return TRUE;
+}
+#endif
+
 // ------------------------------------------------------------------------------------------------
 void ParticleSystem::updateTransform()
 {
@@ -2247,6 +2270,10 @@ void ParticleSystem::updateTransform()
 	{
 		if (Drawable *attachedTo = TheGameClient->findDrawableByID( m_attachedToDrawableID ))
 		{
+#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
+			if (followNetPicture( attachedTo->getObject() ))
+				return;
+#endif
 			applyParentTransform( *attachedTo->getTransformMatrix() );
 
 			m_lastPos = m_pos;
@@ -2261,6 +2288,10 @@ void ParticleSystem::updateTransform()
 	{
 		if (Object *objectAttachedTo = TheGameLogic->findObjectByID( m_attachedToObjectID ))
 		{
+#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
+			if (followNetPicture( objectAttachedTo ))
+				return;
+#endif
 			if (const Drawable * draw = objectAttachedTo->getDrawable())
 			{
 				applyParentTransform( *draw->getTransformMatrix() );

@@ -726,6 +726,28 @@ Reported: the hard bot is far too strong.
   buildings. Free money measured in 8 minutes: easy 31000-37000, medium 54000-79000, hard 62000-84000. Medium is close to hard by design
   of the mod. We change nothing here.
 
+### Missiles, shells and jets on the players' screens (2026-12-30)
+Request: recheck the missile logic. **Logic is original:** `MissileAIUpdate`, `DumbProjectileBehavior` and `Weapon` differ from upstream only by
+events for the players and by the aim downhill of 2026-12-28. That one touches the four sonic waves and the piercing shot of the GLA
+tank sniper, no other of the 283 Contra missile objects (Helix nuclear bomb tested: falls the same with and without it).
+**The picture was wrong**, for every weapon with a visible projectile, in all versions up to v0.1.21:
+- Only the heading was sent, so missiles and shells flew level instead of climbing and diving (artillery up to 90 degrees off). The server now
+  sends the lean of the object in `NetLook::tilt`, a field v0.1.21 clients already read (not checked by eye there).
+- The picture runs four ticks behind the snapshots, but projectiles were made and removed with the snapshot: they hung at the barrel before the
+  shot and were gone before the explosion. `ClientSnapshotApplier::updateFlights` shows them from launch to impact.
+- Smoke attached to an object followed the newest position, ahead of the missile (`ParticleSystem::followNetPicture`).
+- The jets of flame and toxin weapons (`ProjectileStreamUpdate`: vanilla Toxin Tractor, Dragon Tank, a few Contra units) were never drawn
+  (`ClientSnapshotApplier::showStream`).
+
+| all 781 armed Contra units, ground target, 6929 shots | before | after |
+|---|---|---|
+| wrong direction, typical / worst tenth | 7 / 30 degrees | 2.4 / 9 degrees |
+| on screen before the shot | 3.2 ticks | 0 (one tick after) |
+| gone before the impact, worst tenth | 3.3 ticks | 0.2 ticks |
+
+Aircraft target with 120 ms lag, 28443 shots: 2.6 / 6.8 degrees, same timing. No change of protocol, data hash or match result (same CRC); v0.1.21 and the
+new version play together both ways. Still rough: near-vertical dives and fast turns are up to about 25 degrees off for a moment; 0.3 percent of the shots in that run never appeared (very short flights, cause not proven). Tool: `ws.trace {on, path}` writes every projectile on every tick, on the server and in the window.
+
 ## Unit audit: aiming down, firing animations (Claude, 2026-12-28)
 Reported: sound tanks and their base defence never hit lower targets; infantry "stops and lags" in fights.
 - **Sonic Centurion / Sonic Turret.** `MissileAIUpdate` only tilted a launch upwards. Straight-flying projectiles (no target

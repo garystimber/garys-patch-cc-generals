@@ -1432,7 +1432,10 @@ static void playNetworkEvents(Net::NetClient& client, double frame)
 					(info.detonation ? wt->getProjectileDetonateFX(vet) : wt->getFireFX(vet));
 				const Coord3D targetPos = pos;
 				if (!info.detonation)
+				{
 					Net::ClientSnapshotApplier::instance().showWindowShot(ev.objectId, targetPos, wt->getDamageType() != DAMAGE_POISON);
+					Net::ClientSnapshotApplier::instance().showStream(ev.objectId, wt, targetPos, ev.frame);
+				}
 				const WeaponBonus bonus;
 				const Object* shooter = TheGameLogic->findObjectByID(static_cast<ObjectID>(ev.objectId));
 				Drawable* draw = shooter ? shooter->getDrawable() : nullptr;

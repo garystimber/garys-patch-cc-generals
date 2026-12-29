@@ -755,6 +755,7 @@ protected:
 																		Bool forceCreate = FALSE );	///< factory method for particles
 
 	void updateTransform();
+	Bool followNetPicture( const Object *obj );	///< net client: attached to what is on screen
 	void applyParentTransform(const Matrix3D &parentXfrm);
 	void applyLocalTransform();
 

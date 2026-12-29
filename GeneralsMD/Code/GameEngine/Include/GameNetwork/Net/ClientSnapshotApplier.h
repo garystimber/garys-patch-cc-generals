@@ -24,10 +24,12 @@
 #include "GameNetwork/Net/PresentationTrack.h"
 
 #include <cstdint>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
 class CommandButton;
+class WeaponTemplate;
 class Drawable;
 class Object;
 
@@ -69,10 +71,13 @@ public:
 	bool eventOrigin(uint32_t id, uint32_t tick, RenderPose& pose) const;
 	bool renderJoint(uint32_t id, int slot, float& yaw, float& pitch) const;
 	bool renderPose(uint32_t id, RenderPose& pose, RenderPose& rate) const;
+	// Where the object is on screen at this moment. model: with everything logic did to the model, else just the object.
+	bool drawnTransform(const Object* obj, Matrix3D& m, bool model) const;
 	// TheSuperHackers @bugfix QA 2026-12-28 The FIRING model state lasts one tick and snapshots come every second tick, so shots on
 	// the skipped ticks never played their firing animation. Every shot arrives as an event: show FIRING for one tick from it.
 	void showShot(uint32_t id, int slot, unsigned barrel, uint32_t tick, bool emptiesClip);
 	void showWindowShot(uint32_t id, const Coord3D& target, bool flash); // the same for someone shooting out of a building
+	void showStream(uint32_t shooter, const WeaponTemplate* weapon, const Coord3D& target, uint32_t tick); // flame and toxin jets
 	void setAnimTime(uint32_t id, uint32_t tick, uint32_t packed);
 	// TheSuperHackers @bugfix QA 2026-12-28 The body gets its health as soon as it arrives, the picture runs a few ticks behind.
 	// While true, ActiveBody leaves the damaged model, smoke and sparks to updatePresentationStates; otherwise the model
@@ -122,7 +127,17 @@ private:
 		NetLook  look;                    // newest look received
 		NetLook  shownLook;               // look on screen
 		std::vector<std::pair<uint32_t, NetLook>> looks; // on their way to the screen, by tick
+		bool     flies = false;           // missile, shell, bomb
+		bool     waiting = false;         // flies: the picture has not reached the tick of the launch yet
+		bool     landed = false;          // flies: gone on the server, the picture has not reached that tick yet
+		uint32_t firstTick = 0;
+		uint32_t landedTick = 0;          // of the snapshot without it
 	};
+	void removeProxy(std::unordered_map<uint32_t, ProxyRecord>::iterator it, uint32_t tick);
+	void updateFlights();
+	std::vector<uint32_t> m_flights;  // waiting or landed
+	struct Stream { uint32_t id = 0, lastShot = 0; float x = 0, y = 0; };
+	std::map<std::pair<uint32_t, const WeaponTemplate*>, Stream> m_streams; // shooter and weapon -> object that draws the jet
 	static void showLook(Object* obj, Drawable* draw, ProxyRecord& rec, const NetLook& look);
 
 	Object* createProxy(const NetObjectState& state);

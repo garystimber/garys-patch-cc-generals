@@ -2669,20 +2669,15 @@ void Drawable::draw()
 
 	// call the database defined draw action method
 	Matrix3D transformMtx = *getTransformMatrix();
+	Bool placed = FALSE;	// with the instance matrix
 #ifdef RTS_HAS_NETCODE
 	// Blend only the draw matrix. Selection, shroud and orders keep server coordinates.
 	if (TheGlobalData->m_connectAddr.isNotEmpty() && getObject())
 	{
-		Object* proxy = getObject();
-		Net::RenderPose pose, rate;
-		if (Net::ClientSnapshotApplier::instance().renderPose(static_cast<uint32_t>(proxy->getID()), pose, rate))
-		{
-			transformMtx.Rotate_Z(Net::yawDelta(proxy->getOrientation(), pose.yaw));
-			transformMtx.Set_Translation(Vector3(pose.x, pose.y, pose.z));
-		}
+		placed = Net::ClientSnapshotApplier::instance().drawnTransform(getObject(), transformMtx, true);
 	}
 #endif
-	if (!isInstanceIdentity())
+	if (!placed && !isInstanceIdentity())
 	{
 #ifdef ALLOW_TEMPORARIES
 		transformMtx = transformMtx * (*getInstanceMatrix());

@@ -4,7 +4,7 @@
 #include <cstdint>
 
 namespace Net {
-struct RenderPose { float x, y, z, yaw; };
+struct RenderPose { float x, y, z, yaw; float pitch = 0, roll = 0; };
 
 // TheSuperHackers @fix CTO2 2026-12-13 Align proxy playback with the native frozen/halted clock.
 // Packet clock correction must not advance playback during a local pause.
@@ -73,11 +73,11 @@ struct PresentationTrack {
     static constexpr int MAX_SAMPLES = 10;
     struct Sample { uint32_t frame; RenderPose pose; uint64_t lo, hi, motion, artPose; uint8_t progress; } samples[MAX_SAMPLES]{};
     int count = 0;
-    void push(uint32_t frame, RenderPose p, bool reset, uint64_t lo=0, uint64_t hi=0, uint64_t motion=0, uint64_t artPose=0, uint8_t progress=100) {
+    void push(uint32_t frame, RenderPose p, bool reset, uint64_t lo=0, uint64_t hi=0, uint64_t motion=0, uint64_t artPose=0, uint8_t progress=100, bool canJump=true) {
         if (count) {
             const Sample& last = samples[count-1];
             const float dx=p.x-last.pose.x, dy=p.y-last.pose.y, dz=p.z-last.pose.z;
-            if (reset || frame<=last.frame || frame-last.frame>8 || dx*dx+dy*dy+dz*dz>160.f*160.f) count=0;
+            if (reset || frame<=last.frame || frame-last.frame>8 || (canJump && dx*dx+dy*dy+dz*dz>160.f*160.f)) count=0;
         }
         if (count==MAX_SAMPLES) { for(int i=1;i<MAX_SAMPLES;++i) samples[i-1]=samples[i]; --count; }
         samples[count++]={frame,p,lo,hi,motion,artPose,progress};
@@ -141,11 +141,24 @@ struct PresentationTrack {
             out=b.pose;
             if (frame>=b.frame) continue;
             const float dt=float(b.frame-a.frame), t=float(frame-a.frame);
-            rate={(b.pose.x-a.pose.x)/dt,(b.pose.y-a.pose.y)/dt,(b.pose.z-a.pose.z)/dt,yawDelta(a.pose.yaw,b.pose.yaw)/dt};
-            out={a.pose.x+t*rate.x,a.pose.y+t*rate.y,a.pose.z+t*rate.z,a.pose.yaw+t*rate.yaw};
+            rate={(b.pose.x-a.pose.x)/dt,(b.pose.y-a.pose.y)/dt,(b.pose.z-a.pose.z)/dt,yawDelta(a.pose.yaw,b.pose.yaw)/dt,
+                yawDelta(a.pose.pitch,b.pose.pitch)/dt,yawDelta(a.pose.roll,b.pose.roll)/dt};
+            out={a.pose.x+t*rate.x,a.pose.y+t*rate.y,a.pose.z+t*rate.z,a.pose.yaw+t*rate.yaw,a.pose.pitch+t*rate.pitch,a.pose.roll+t*rate.roll};
+            // Going over the vertical the heading flips by half a turn: take the nearer sample instead of spinning round.
+            if (std::fabs(a.pose.pitch)>0.8f && std::fabs(rate.yaw*dt)>0.8f) {
+                const RenderPose& near_=2*t<dt ? a.pose : b.pose;
+                out.yaw=near_.yaw; out.pitch=near_.pitch; out.roll=near_.roll;
+            }
             break;
         }
         return true;
+    }
+    // Something that left the world after the newest sample: go straight on.
+    void coast(double frame, RenderPose& pose) const {
+        if (count<2 || frame<=samples[count-1].frame) return;
+        const Sample &a=samples[count-2], &b=samples[count-1];
+        const float t=float((frame-b.frame)/(b.frame-a.frame));
+        pose.x+=t*(b.pose.x-a.pose.x); pose.y+=t*(b.pose.y-a.pose.y); pose.z+=t*(b.pose.z-a.pose.z);
     }
 };
 

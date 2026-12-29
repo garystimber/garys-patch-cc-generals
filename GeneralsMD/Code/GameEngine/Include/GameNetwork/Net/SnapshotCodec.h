@@ -20,6 +20,8 @@
 
 // TheSuperHackers @feature S3-01 BitWriter/BitReader, field quantizers, and Stage 3 snapshot codec.
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -179,7 +181,7 @@ struct NetLook
 	bool     healing = false;           // healed or repaired in the last 3 seconds, also while fire takes more than that
 	uint16_t scale = 0;                 // instance scale * 256, 0 = the scale of the template
 	int16_t  move[3] = {0, 0, 0};       // instance matrix: offset * 8
-	int8_t   tilt[2] = {0, 0};          // instance matrix: lowest row x, y * 127
+	int8_t   tilt[2] = {0, 0};          // object (missiles, debris) and instance matrix after the heading: lowest row x, y * 127
 	uint16_t clip[6] = {0, 0, 0, 0, 0, 0}; // per weapon slot: shots left, clip size (only models that show their missiles)
 	std::string parts;                  // parts of the model switched by logic: "+NAME;-NAME;"
 
@@ -190,6 +192,11 @@ struct NetLook
 		return parts == b.parts;
 	}
 	bool moved() const { return move[0] || move[1] || move[2] || tilt[0] || tilt[1]; }
+	void angles(float& pitch, float& roll) const {
+		pitch = std::asin(std::max(-1.0f, std::min(1.0f, -tilt[0] / 127.0f)));
+		const float c = std::cos(pitch);
+		roll = std::asin(c > 0.001f ? std::max(-1.0f, std::min(1.0f, tilt[1] / 127.0f / c)) : 0.0f);
+	}
 	bool hasClip() const { return clip[1] || clip[3] || clip[5]; }
 };
 static constexpr size_t MAX_LOOK_PARTS_BYTES = 1024;

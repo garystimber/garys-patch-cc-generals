@@ -708,14 +708,36 @@ const char* wsCategory(const ThingTemplate* t)
 
 std::vector<std::string> g_wsTrace;
 bool g_wsTraceOn = false;
+FILE* g_wsTraceFile = nullptr;
 
 void wsTraceTick()
 {
 	if (!g_wsTraceOn || !TheGameLogic || !TheTerrainLogic || g_wsTrace.size() > 40000) return;
 	for (const Object* o = TheGameLogic->getFirstObject(); o; o = o->getNextObject())
 	{
-		if (!o->isKindOf(KINDOF_PROJECTILE) || o->isDestroyed()) continue;
+		if (o->isDestroyed()) continue;
+		bool flies = o->isKindOf(KINDOF_PROJECTILE);	// some bombs lack the flag
+		for (BehaviorModule** b = o->getBehaviorModules(); !flies && *b; ++b) flies = (*b)->getProjectileUpdateInterface() != nullptr;
+		if (!flies) continue;
 		const Coord3D* p = o->getPosition();
+		if (g_wsTraceFile)
+		{
+			const Drawable* dr = o->getDrawable();
+			Matrix3D m = *o->getTransformMatrix();
+			double time = TheGameLogic->getFrame();
+			if (TheGlobalData->m_connectAddr.isNotEmpty()) // the window: what it draws, by its own clock
+			{
+				auto& applier = ClientSnapshotApplier::instance();
+				time = applier.renderFrame();
+				applier.drawnTransform(o, m, true);
+			}
+			else if (dr && !dr->isInstanceIdentity()) m.postMul(*dr->getInstanceMatrix());
+			const Vector3 dir = m.Get_X_Vector(), at = m.Get_Translation();
+			fprintf(g_wsTraceFile, "%.2f\t%u\t%s\t%.2f\t%.2f\t%.2f\t%.2f\t%.3f\t%.3f\t%.3f\t%d\n", time, static_cast<unsigned>(o->getID()),
+				o->getTemplate()->getName().str(), at.X, at.Y, at.Z, TheTerrainLogic->getGroundHeight(at.X, at.Y), dir.X, dir.Y, dir.Z,
+				dr ? (dr->isDrawableEffectivelyHidden() ? 1 : 0) : 2);
+			continue;
+		}
 		std::ostringstream os;
 		os << "[" << TheGameLogic->getFrame() << "," << static_cast<uint32_t>(o->getID()) << "," << jsonEscape(o->getTemplate()->getName().str())
 		   << "," << p->x << "," << p->y << "," << p->z << "," << TheTerrainLogic->getGroundHeight(p->x, p->y) << "]";
@@ -1260,11 +1282,14 @@ bool workshopCommand(const std::string& cmd, const JVal& args, std::ostringstrea
 		return true;
 	}
 
-	// ws.trace {on} - record every projectile's position on every tick; ws.traceGet returns [frame,id,template,x,y,z,ground].
+	// ws.trace {on, path?} - record every projectile's position on every tick; ws.traceGet returns [frame,id,template,x,y,z,ground].
+	// With a path the rows go to that file (tab separated, plus the direction of the model and hidden: 1, no drawable: 2).
 	if (cmd == "ws.trace")
 	{
 		g_wsTrace.clear();
 		g_wsTraceOn = args.flag("on", true);
+		if (g_wsTraceFile) { fclose(g_wsTraceFile); g_wsTraceFile = nullptr; }
+		if (g_wsTraceOn && args.has("path")) g_wsTraceFile = fopen(args.str("path").c_str(), "w");
 		os << "{\"on\":" << (g_wsTraceOn ? "true" : "false") << "}";
 		return true;
 	}
@@ -2041,7 +2066,7 @@ struct TestApi::Impl
 		// animations, particles and status looks can be checked on the clients (scripts/workshop.ps1). QA builds only.
 		if (cmd.compare(0, 3, "ws.") == 0)
 		{
-			if (TheGlobalData->m_connectAddr.isNotEmpty()) { enqueueReply(sock, buildReply(id, false, "", "workshop commands run on the dedicated server or in single player")); return; }
+			if (TheGlobalData->m_connectAddr.isNotEmpty() && cmd != "ws.trace" && cmd != "ws.traceGet" && cmd != "ws.heights") { enqueueReply(sock, buildReply(id, false, "", "workshop commands run on the dedicated server or in single player")); return; }
 			TheDebugIgnoreReplaySyncErrors = TRUE; // spawned units are not in a replay; do not pause on the mismatch
 			std::string err;
 			std::ostringstream os;

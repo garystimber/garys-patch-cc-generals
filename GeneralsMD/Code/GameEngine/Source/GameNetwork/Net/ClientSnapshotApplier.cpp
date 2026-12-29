@@ -64,6 +64,8 @@
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Squad.h"
 #include "GameLogic/Module/EMPUpdate.h"
+#include "GameLogic/Module/ProjectileStreamUpdate.h"
+#include "GameLogic/Weapon.h"
 
 #include <cmath>
 #include <cstdio>
@@ -250,8 +252,34 @@ bool ClientSnapshotApplier::renderJoint(uint32_t id, int slot, float& yaw, float
 bool ClientSnapshotApplier::renderPose(uint32_t id, RenderPose& pose, RenderPose& rate) const
 {
 	const auto it = m_proxies.find(id);
-	return it != m_proxies.end() && !it->second.isGhost && !it->second.hiddenByContainer &&
-		it->second.track.sample(m_renderFrame, pose, rate);
+	if (it == m_proxies.end() || it->second.isGhost || it->second.hiddenByContainer || !it->second.track.sample(m_renderFrame, pose, rate))
+		return false;
+	if (it->second.landed) it->second.track.coast(m_renderFrame, pose);
+	return true;
+}
+
+bool ClientSnapshotApplier::drawnTransform(const Object* obj, Matrix3D& m, bool model) const
+{
+	RenderPose pose, rate;
+	if (!renderPose(static_cast<uint32_t>(obj->getID()), pose, rate)) return false;
+	const ProxyRecord& rec = m_proxies.at(static_cast<uint32_t>(obj->getID()));
+	const Drawable* draw = obj->getDrawable();
+	m = *obj->getTransformMatrix();
+	m.Rotate_Z(yawDelta(obj->getOrientation(), pose.yaw));
+	m.Set_Translation(Vector3(pose.x, pose.y, pose.z));
+	if (rec.flies || (model && rec.shownLook.moved()))
+	{
+		if (draw && !draw->isInstanceIdentity())
+		{
+			const Vector3 at = draw->getInstanceMatrix()->Get_Translation();
+			m.Translate(at.X, at.Y, at.Z);
+		}
+		m.Rotate_Y(pose.pitch);
+		m.Rotate_X(pose.roll);
+	}
+	else if (model && draw && !draw->isInstanceIdentity())
+		m.postMul(*draw->getInstanceMatrix());
+	return true;
 }
 
 void ClientSnapshotApplier::reset()
@@ -263,6 +291,8 @@ void ClientSnapshotApplier::reset()
 	m_passengers.clear();
 	m_riders.clear();
 	m_windowGuns.clear();
+	m_flights.clear();
+	m_streams.clear();
 	m_proxies.clear();
 	m_recentOrigins = RecentEventOrigins{};
 	m_lastAppliedSeq = 0;
@@ -464,6 +494,14 @@ void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, cons
 		if (contain && ((contain->isSpecialOverlordStyleContainer() && obj->isKindOf(KINDOF_PORTABLE_STRUCTURE)) || !contain->isEnclosingContainerFor(obj)))
 			isContained = false;
 	}
+	if (isNew)
+	{
+		rec.flies = obj->isKindOf(KINDOF_PROJECTILE) || obj->getProjectileUpdateInterface() != nullptr;
+		rec.firstTick = m_applyTick;
+		rec.waiting = rec.flies && !state.isGhost && !isContained && m_renderFrame >= 0 && m_renderFrame < m_applyTick;
+		if (rec.waiting) m_flights.push_back(state.objectID);
+	}
+	rec.landed = false;
 	if (Drawable* draw = obj->getDrawable())
 	{
 		// Group 8: Container visibility (hide contained proxies so they do not float outside transports/buildings)
@@ -481,7 +519,7 @@ void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, cons
 				rec.looks.clear();
 				showLook(obj, draw, rec, state.look);
 				// A closed parachute hides itself when it is made; only the server knows when it opens.
-				if (isNew) draw->setDrawableHidden((isContained || state.look.hidden) ? TRUE : FALSE);
+				if (isNew) draw->setDrawableHidden((isContained || state.look.hidden || rec.waiting) ? TRUE : FALSE);
 			}
 			else
 				rec.looks.emplace_back(m_applyTick, state.look);
@@ -880,19 +918,18 @@ void ClientSnapshotApplier::showLook(Object* obj, Drawable* draw, ProxyRecord& r
 	if (look.healing != old.healing)
 		if (BodyModuleInterface* body = obj->getBodyModule())
 			body->mirrorHealingFromNet(look.healing ? TRUE : FALSE);
-	if (look.hidden != old.hidden && !rec.hiddenByContainer)
+	if (look.hidden != old.hidden && !rec.hiddenByContainer && !rec.waiting)
 		draw->setDrawableHidden(look.hidden ? TRUE : FALSE);
 	if (look.scale != old.scale)
 		draw->setInstanceScale(look.scale ? look.scale / 256.0f : obj->getTemplate()->getAssetScale());
 	if (look.moved())
 	{
-		const Real x = look.tilt[0] / 127.0f, y = look.tilt[1] / 127.0f;
-		const Real pitch = std::asin(std::max(-1.0f, std::min(1.0f, -x)));
-		const Real c = std::cos(pitch);
+		float pitch, roll;
+		look.angles(pitch, roll);
 		Matrix3D m(1);
 		m.Translate(look.move[0] / 8.0f, look.move[1] / 8.0f, look.move[2] / 8.0f);
 		m.Rotate_Y(pitch);
-		m.Rotate_X(std::asin(c > 0.001f ? std::max(-1.0f, std::min(1.0f, y / c)) : 0.0f));
+		m.Rotate_X(roll);
 		draw->setInstanceMatrix(&m);
 	}
 	else if (old.moved())
@@ -1086,6 +1123,7 @@ void ClientSnapshotApplier::applyIfNeeded(const NetClient& client)
 	// Keep the displayed samples resident through long pauses. NetClient still
 	// receives and validates packets; apply its newest baseline on resume.
 	if (stopped && previous >= 0 && latest >= previous) return;
+	updateFlights();
 	if (seq == m_lastAppliedSeq)
 	{
 		if (std::floor(previous) != std::floor(m_renderFrame)) { updatePresentationStates(); updateWindowGuns(); }
@@ -1109,6 +1147,103 @@ void ClientSnapshotApplier::applyIfNeeded(const NetClient& client)
 		while (m_nextLogFrame <= serverFrame)
 			m_nextLogFrame += 300u;
 	}
+}
+
+void ClientSnapshotApplier::removeProxy(std::unordered_map<uint32_t, ProxyRecord>::iterator it, uint32_t tick)
+{
+	if (!it->second.isGhost && !it->second.hiddenByContainer)
+		m_recentOrigins.remember(it->first, tick, it->second.track);
+	Net::traceStep("remove",it->first,it->second.templateID);
+	if (Object* obj = TheGameLogic->findObjectByID(static_cast<ObjectID>(it->first)))
+	{
+		if (it->second.visionSpiedPlayer >= 0 && !obj->isDestroyed())
+		{
+			obj->setVisionSpied(FALSE, it->second.visionSpiedPlayer);
+			it->second.visionSpiedPlayer = -1;
+		}
+		if (TheInGameUI && it->second.idleWorkerPlayer >= 0)
+			TheInGameUI->removeIdleWorker(obj, it->second.idleWorkerPlayer);
+		TheGameLogic->destroyObject(obj);
+	}
+	m_proxies.erase(it);
+}
+
+// TheSuperHackers @bugfix QA 2026-12-30 The jets of flame and toxin weapons join the projectiles of one weapon. Only the logic of the server
+// knew which ones (Weapon::newProjectileFired), so players never saw them. Find the new projectile and the stream object of a shot.
+void ClientSnapshotApplier::showStream(uint32_t shooter, const WeaponTemplate* weapon, const Coord3D& target, uint32_t tick)
+{
+	if (!weapon || !weapon->getProjectileTemplate() || weapon->getProjectileStreamName().isEmpty() || !TheGameLogic) return;
+	const auto source = m_proxies.find(shooter);
+	const ThingTemplate* streamTmpl = TheThingFactory->findTemplate(weapon->getProjectileStreamName());
+	if (source == m_proxies.end() || !source->second.track.count || !streamTmpl) return;
+	Stream& stream = m_streams[{shooter, weapon}];
+	const RenderPose at = source->second.track.samples[source->second.track.count - 1].pose;
+	const auto dist2 = [&at](const ProxyRecord& r) {
+		const RenderPose& p = r.track.samples[0].pose;
+		return (p.x - at.x) * (p.x - at.x) + (p.y - at.y) * (p.y - at.y);
+	};
+	const uint16_t shotType = weapon->getProjectileTemplate()->getTemplateID(), streamType = streamTmpl->getTemplateID();
+	const bool searchStream = m_proxies.find(stream.id) == m_proxies.end();
+	uint32_t projectile = 0, found = 0;
+	float bestShot = 1e9f, bestStream = 1e9f;
+	for (const auto& entry : m_proxies)
+	{
+		const ProxyRecord& r = entry.second;
+		if (r.isGhost || !r.track.count || r.ownerPlayerIndex != source->second.ownerPlayerIndex) continue;
+		if (r.templateID == shotType && entry.first > stream.lastShot && r.firstTick >= tick && r.firstTick <= tick + 4u)
+		{
+			const float d = dist2(r);
+			if (d < bestShot && d < 80.0f * 80.0f) { bestShot = d; projectile = entry.first; }
+		}
+		else if (searchStream && r.templateID == streamType)
+		{
+			bool taken = false;
+			for (const auto& other : m_streams) taken = taken || other.second.id == entry.first;
+			const float d = dist2(r);
+			if (!taken && d < bestStream) { bestStream = d; found = entry.first; }
+		}
+	}
+	if (searchStream) stream.id = found;
+	const Object* obj = stream.id ? TheGameLogic->findObjectByID(static_cast<ObjectID>(stream.id)) : nullptr;
+	if (!obj || !projectile) return;
+	static const NameKeyType key = NAMEKEY("ProjectileStreamUpdate");
+	if (auto* update = static_cast<ProjectileStreamUpdate*>(obj->findUpdateModule(key)))
+	{
+		const float dx = target.x - stream.x, dy = target.y - stream.y;
+		update->mirrorProjectile(static_cast<ObjectID>(shooter), static_cast<ObjectID>(projectile), stream.lastShot != 0u && dx * dx + dy * dy < 30.0f * 30.0f);
+	}
+	stream.lastShot = projectile;
+	stream.x = target.x;
+	stream.y = target.y;
+}
+
+// TheSuperHackers @bugfix QA 2026-12-30 The picture runs about four ticks behind the snapshots. Missiles and shells were made and
+// removed with the snapshot: they hung at the barrel before the shot and were gone up to 80 feet short of the explosion.
+void ClientSnapshotApplier::updateFlights()
+{
+	bool removed = false;
+	for (size_t i = 0; i < m_flights.size(); )
+	{
+		const auto it = m_proxies.find(m_flights[i]);
+		if (it != m_proxies.end() && it->second.waiting && m_renderFrame >= it->second.firstTick)
+		{
+			ProxyRecord& rec = it->second;
+			rec.waiting = false;
+			const Object* obj = TheGameLogic->findObjectByID(static_cast<ObjectID>(it->first));
+			if (Drawable* draw = obj ? obj->getDrawable() : nullptr)
+				draw->setDrawableHidden((rec.shownLook.hidden || rec.hiddenByContainer) ? TRUE : FALSE);
+		}
+		const bool over = it != m_proxies.end() && it->second.landed &&
+			(!it->second.track.count || m_renderFrame >= it->second.track.samples[it->second.track.count - 1].frame + 1.0);
+		if (over) { removeProxy(it, it->second.landedTick); removed = true; }
+		if (over || it == m_proxies.end() || (!it->second.waiting && !it->second.landed))
+		{
+			m_flights[i] = m_flights.back();
+			m_flights.pop_back();
+		}
+		else ++i;
+	}
+	if (removed) TheGameLogic->processDestroyList();
 }
 
 void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs, uint32_t tick, int viewer)
@@ -1226,9 +1361,14 @@ void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs
 				TheControlBar->markUIDirty();
 		}
 		if (!state.isGhost && !state.containedBy)
+		{
+			float pitch, roll;
+			state.look.angles(pitch, roll);
 			m_proxies.at(state.objectID).track.push(tick,
 				{dequantizePosXY(state.posX), dequantizePosXY(state.posY), dequantizePosZ(state.posZ),
-				 dequantizeAngle(state.orientation)}, false, state.modelCondLo, state.modelCondHi, state.motion, state.artPose, state.constructionPercent);
+				 dequantizeAngle(state.orientation), pitch, roll}, false, state.modelCondLo, state.modelCondHi, state.motion, state.artPose, state.constructionPercent,
+				!m_proxies.at(state.objectID).flies);
+		}
 		else
 		{
 			ProxyRecord& rec = m_proxies.at(state.objectID);
@@ -1245,21 +1385,21 @@ void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs
 		{
 			if (it->second.ownerPlayerIndex == viewer)
 				ownedUiDirty = true;
-			if (!it->second.isGhost && !it->second.hiddenByContainer)
-				m_recentOrigins.remember(it->first, tick, it->second.track);
-			Net::traceStep("remove",it->first,it->second.templateID);
-			if (Object* obj = TheGameLogic->findObjectByID(static_cast<ObjectID>(it->first)))
+			ProxyRecord& rec = it->second;
+			const auto next = std::next(it);
+			if (rec.flies && !rec.isGhost && !rec.hiddenByContainer && rec.track.count && m_renderFrame >= 0 &&
+				m_renderFrame < rec.track.samples[rec.track.count - 1].frame + 1.0)
 			{
-				if (it->second.visionSpiedPlayer >= 0 && !obj->isDestroyed())
+				if (!rec.landed)
 				{
-					obj->setVisionSpied(FALSE, it->second.visionSpiedPlayer);
-					it->second.visionSpiedPlayer = -1;
+					rec.landed = true;
+					rec.landedTick = tick;
+					if (std::find(m_flights.begin(), m_flights.end(), it->first) == m_flights.end()) m_flights.push_back(it->first);
 				}
-				if (TheInGameUI && it->second.idleWorkerPlayer >= 0)
-					TheInGameUI->removeIdleWorker(obj, it->second.idleWorkerPlayer);
-				TheGameLogic->destroyObject(obj);
 			}
-			it = m_proxies.erase(it);
+			else
+				removeProxy(it, tick);
+			it = next;
 		}
 		else
 		{

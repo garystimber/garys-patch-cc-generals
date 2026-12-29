@@ -35,6 +35,10 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/ProjectileStreamUpdate.h"
 #include "WWMath/vector3.h"
+#ifdef RTS_HAS_NETCODE
+#include "Common/GlobalData.h"
+#include "GameNetwork/Net/ClientSnapshotApplier.h"
+#endif
 
 
 //-------------------------------------------------------------------------------------------------
@@ -121,6 +125,19 @@ void ProjectileStreamUpdate::addProjectile( ObjectID sourceID, ObjectID newID, O
 	DEBUG_ASSERTCRASH( m_nextFreeIndex != m_firstValidIndex, ("Need to increase the allowed number of simultaneous particles in ProjectileStreamUpdate.") );
 }
 
+#ifdef RTS_HAS_NETCODE
+void ProjectileStreamUpdate::mirrorProjectile( ObjectID sourceID, ObjectID newID, Bool sameTarget )
+{
+	cullFrontOfList();
+	const Int used = (m_nextFreeIndex - m_firstValidIndex + MAX_PROJECTILE_STREAM) % MAX_PROJECTILE_STREAM;
+	if( used >= MAX_PROJECTILE_STREAM - 2 )
+		m_firstValidIndex = (m_firstValidIndex + 2) % MAX_PROJECTILE_STREAM;
+	// Any two different ids do: a change only breaks the stream.
+	const ObjectID target = sameTarget && m_targetObject != INVALID_ID ? m_targetObject : static_cast<ObjectID>(m_targetObject == 1 ? 2 : 1);
+	addProjectile( sourceID, newID, target, nullptr );
+}
+#endif
+
 void ProjectileStreamUpdate::cullFrontOfList()
 {
 	while( (m_firstValidIndex != m_nextFreeIndex)  &&  (TheGameLogic->findObjectByID( m_projectileIDs[m_firstValidIndex] ) == nullptr) )
@@ -145,6 +162,11 @@ Bool ProjectileStreamUpdate::considerDying()
 void ProjectileStreamUpdate::getAllPoints( Vector3 *points, Int *count )
 {
 	Int pointCount = 0;
+#ifdef RTS_HAS_NETCODE
+	const Bool netClient = TheGlobalData->m_connectAddr.isNotEmpty();
+	if( netClient )
+		cullFrontOfList();
+#endif
 	Int pointIndex = m_firstValidIndex;
 
 
@@ -161,6 +183,11 @@ void ProjectileStreamUpdate::getAllPoints( Vector3 *points, Int *count )
 		if( projectile )
 		{
 			Coord3D thisPoint = *projectile->getPosition();
+#ifdef RTS_HAS_NETCODE
+			Matrix3D onScreen(true);
+			if( netClient && Net::ClientSnapshotApplier::instance().drawnTransform( projectile, onScreen, false ) )
+				thisPoint.set( onScreen.Get_X_Translation(), onScreen.Get_Y_Translation(), onScreen.Get_Z_Translation() );
+#endif
 			points[pointCount].X = thisPoint.x;
 			points[pointCount].Y = thisPoint.y;
 			points[pointCount].Z = thisPoint.z;
