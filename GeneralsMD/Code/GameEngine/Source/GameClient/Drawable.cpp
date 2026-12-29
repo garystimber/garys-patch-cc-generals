@@ -1002,6 +1002,11 @@ void Drawable::colorTint( const RGBColor* color )
 void Drawable::onSelected()
 {
 
+#ifdef RTS_HAS_NETCODE
+	// The server shows nobody's selection; every other flash is part of the game and goes to the clients.
+	if (Net::NetEventBus::isEnabled())
+		return;
+#endif
 	flashAsSelected();//much simpler
 
 	Object* obj = getObject();
@@ -1368,6 +1373,10 @@ void Drawable::flashAsSelected( const RGBColor *color ) ///< drawable takes care
 
 	if ( color )
 	{
+#ifdef RTS_HAS_NETCODE
+		if (getObject())
+			Net::NetEventBus::captureFlash(static_cast<uint32_t>(getObject()->getID()), getObject()->getPosition(), color->red, color->green, color->blue);
+#endif
 		m_selectionFlashEnvelope->play( color, 0, 4 );
 	}
 	else
@@ -1383,6 +1392,9 @@ void Drawable::flashAsSelected( const RGBColor *color ) ///< drawable takes care
 
 			Real saturation = TheGlobalData->m_selectionFlashSaturationFactor;
 			saturateRGB( tempColor, saturation );
+#ifdef RTS_HAS_NETCODE
+			Net::NetEventBus::captureFlash(static_cast<uint32_t>(obj->getID()), obj->getPosition(), tempColor.red, tempColor.green, tempColor.blue);
+#endif
 			m_selectionFlashEnvelope->play( &tempColor, 0, 4 );
 
 		}

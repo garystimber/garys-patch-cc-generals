@@ -126,6 +126,7 @@ enum SnapshotGroupBit : uint32_t
 	GROUP_SUPPLY          = 1u << 14,
 	GROUP_VISION          = 1u << 15,
 	GROUP_LOOK            = 1u << 16, // v17
+	GROUP_CONTROL         = 1u << 17, // v18
 	GROUP_MASK_BASE       = 0x01FFu // Motion defaults to zero on create.
 };
 
@@ -175,6 +176,7 @@ struct NetLook
 	uint8_t  tint = 0;                  // TintStatus bits (5)
 	uint8_t  decal = 0;                 // circle on the ground: TerrainDecalType + 1, 0 = none
 	bool     hidden = false;            // hidden by logic (not by a container)
+	bool     healing = false;           // healed or repaired in the last 3 seconds, also while fire takes more than that
 	uint16_t scale = 0;                 // instance scale * 256, 0 = the scale of the template
 	int16_t  move[3] = {0, 0, 0};       // instance matrix: offset * 8
 	int8_t   tilt[2] = {0, 0};          // instance matrix: lowest row x, y * 127
@@ -182,7 +184,7 @@ struct NetLook
 	std::string parts;                  // parts of the model switched by logic: "+NAME;-NAME;"
 
 	bool operator==(const NetLook& b) const {
-		if (tint != b.tint || decal != b.decal || hidden != b.hidden || scale != b.scale || tilt[0] != b.tilt[0] || tilt[1] != b.tilt[1]) return false;
+		if (tint != b.tint || decal != b.decal || hidden != b.hidden || healing != b.healing || scale != b.scale || tilt[0] != b.tilt[0] || tilt[1] != b.tilt[1]) return false;
 		for (int i = 0; i < 3; ++i) if (move[i] != b.move[i]) return false;
 		for (int i = 0; i < 6; ++i) if (clip[i] != b.clip[i]) return false;
 		return parts == b.parts;
@@ -192,9 +194,61 @@ struct NetLook
 };
 static constexpr size_t MAX_LOOK_PARTS_BYTES = 1024;
 
+// TheSuperHackers @feature QA 2026-12-29 v18: what game logic decides about an object and the command bar, the health bar and the
+// mouse cursor ask for. The client runs no logic, so an Overlord kept its first buttons after buying a turret, a bunker
+// got no exit buttons, reload clocks, ammunition pips, busy abilities and disabled or unmanned vehicles were not shown.
+struct NetWeapon
+{
+	bool     sent = false;     // only weapons with a button or ammunition pips
+	uint8_t  status = 0;       // WeaponStatus (3)
+	uint16_t ammo = 0;         // shots left, 0xFFFF = no clip
+	uint32_t readyFrame = 0;   // 0 = ready
+	uint32_t startFrame = 0;   // when the reload began
+	bool operator==(const NetWeapon& b) const {
+		return sent == b.sent && status == b.status && ammo == b.ammo && readyFrame == b.readyFrame && startFrame == b.startFrame;
+	}
+};
+struct NetControl
+{
+	// Weapon bonuses everybody sees as an icon over the unit: WEAPONBONUSCONDITION_ENTHUSIASTIC and _SUBLIMINAL (see ControlState.cpp).
+	static constexpr uint32_t ICON_BONUSES = (1u << 8) | (1u << 15);
+
+	// Everyone who sees the object.
+	uint16_t disabled = 0;     // DisabledType bits
+	uint32_t weaponSet = 0;    // WeaponSetType bits
+	uint8_t  locoSet = 0;      // LocomotorSetType
+	uint8_t  loco = 0;         // which locomotor of the set (4)
+	uint32_t weaponBonus = 0;  // WeaponBonusConditionType bits (range, reload time); others only get those with an icon
+	// Only the owner.
+	std::string commandSet;    // command set given by logic, empty = the one of the template
+	std::string executed;      // one bit per upgrade module that has run, without trailing zero bytes
+	uint8_t  armorSet = 0;     // ArmorSetType bits
+	uint8_t  script = 0;       // ObjectScriptStatusBit
+	uint8_t  curWeapon = 0;    // WeaponSlotType (2)
+	uint32_t blocked = 0;      // buttons of the command set the object cannot use because of what it is doing
+	uint32_t active = 0;       // buttons that are switched on
+	NetWeapon weapons[3];
+
+	bool operator==(const NetControl& b) const {
+		return disabled == b.disabled && weaponSet == b.weaponSet && locoSet == b.locoSet && loco == b.loco && weaponBonus == b.weaponBonus && samePrivate(b);
+	}
+	bool samePrivate(const NetControl& b) const {
+		return commandSet == b.commandSet && executed == b.executed && armorSet == b.armorSet && script == b.script && curWeapon == b.curWeapon &&
+			blocked == b.blocked && active == b.active && weapons[0] == b.weapons[0] && weapons[1] == b.weapons[1] && weapons[2] == b.weapons[2];
+	}
+	void clearPrivate() {
+		NetControl pub;
+		pub.disabled = disabled; pub.weaponSet = weaponSet; pub.locoSet = locoSet; pub.loco = loco; pub.weaponBonus = weaponBonus & ICON_BONUSES;
+		*this = pub;
+	}
+};
+static constexpr size_t MAX_CONTROL_NAME_BYTES = 127;
+static constexpr size_t MAX_CONTROL_EXECUTED_BYTES = 31;
+
 struct NetObjectState
 {
 	NetLook look;
+	NetControl control;
 	RallyPoint rally;
 	int32_t supplyBoxes = -1; // -1: not a warehouse. Empty warehouses send zero.
 	std::vector<PowerTimer> timers;

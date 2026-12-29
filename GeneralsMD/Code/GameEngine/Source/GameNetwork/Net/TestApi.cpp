@@ -53,9 +53,17 @@
 #include "GameClient/Mouse.h"
 #include "GameClient/Shell.h"
 #include "GameClient/View.h"
+#include "Common/ActionManager.h"
+#include "Common/GameUtility.h"
+#include "Common/Recorder.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/BodyModule.h"
+#include "GameLogic/Module/ContainModule.h"
+#include "GameLogic/Module/CommandSetUpgrade.h"
+#include "GameLogic/Module/UpgradeModule.h"
+#include "GameLogic/Locomotor.h"
+#include "../../../../../../Core/GameEngine/Source/GameClient/GUI/ControlBar/PassengerView.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/UpdateModule.h"
 #include "GameLogic/Object.h"
@@ -687,6 +695,8 @@ Coord3D wsPos(const JVal& args, const char* kx = "x", const char* ky = "y")
 	return p;
 }
 
+#include "TestApiLogic.inl"
+
 const char* wsCategory(const ThingTemplate* t)
 {
 	if (t->isKindOf(KINDOF_STRUCTURE)) return "structure";
@@ -1059,6 +1069,81 @@ bool workshopCommand(const std::string& cmd, const JVal& args, std::ostringstrea
 		return true;
 	}
 
+	// ws.purchases {all?} - "unit<TAB>button<TAB>seconds" for every upgrade a buildable template can buy for itself, over all command sets
+	// it can switch to.
+	if (cmd == "ws.purchases")
+	{
+		Player* p = wsPlayer(args.i32("owner", 2));
+		os << "[";
+		bool first = true;
+		for (const ThingTemplate* t = TheThingFactory->firstTemplate(); p && t; t = t->friend_getNextTemplate())
+		{
+			if (!args.flag("all") && (t->friend_getBuildCost() <= 0 || t->getBuildable() != BSTATUS_YES)) continue;
+			std::vector<AsciiString> sets(1, t->friend_getCommandSetString());
+			const ModuleInfo& mi = t->getBehaviorModuleInfo();
+			for (Int i = 0; i < mi.getCount(); ++i)
+				if (mi.getNthName(i) == "CommandSetUpgrade")
+				{
+					const CommandSetUpgradeModuleData* d = static_cast<const CommandSetUpgradeModuleData*>(mi.getNthData(i));
+					sets.push_back(d->m_newCommandSet);
+					sets.push_back(d->m_newCommandSetAlt);
+				}
+			std::vector<const CommandButton*> buttons;
+			for (const AsciiString& s : sets)
+			{
+				const CommandSet* cs = s.isEmpty() ? nullptr : TheControlBar->findCommandSet(s);
+				for (int i = 0; cs && i < MAX_COMMANDS_PER_SET; ++i)
+				{
+					const CommandButton* b = cs->getCommandButton(i);
+					if (b && b->getCommandType() == GUI_COMMAND_OBJECT_UPGRADE && b->getUpgradeTemplate() && std::find(buttons.begin(), buttons.end(), b) == buttons.end())
+						buttons.push_back(b);
+				}
+			}
+			for (const CommandButton* b : buttons)
+			{
+				os << (first ? "" : ",") << jsonEscape(std::string(t->getName().str()) + "\t" + b->getName().str() + "\t" +
+					std::to_string(b->getUpgradeTemplate()->calcTimeToBuild(p) / LOGICFRAMES_PER_SECOND));
+				first = false;
+			}
+		}
+		os << "]";
+		return true;
+	}
+
+	// ws.buy {pairs:[[id,"CommandButton"],...]} - what a click on an upgrade button leads to: AIGroup::queueUpgrade with all its checks.
+	if (cmd == "ws.buy")
+	{
+		const JVal* pairs = args.get("pairs");
+		if (!pairs || pairs->type != JVal::Array) { err = "pairs missing"; return false; }
+		os << "[";
+		bool first = true;
+		for (const JVal& p : pairs->arr)
+		{
+			if (p.type != JVal::Array || p.arr.size() < 2) continue;
+			Object* o = TheGameLogic->findObjectByID(static_cast<ObjectID>(p.arr[0].n));
+			const CommandButton* b = TheControlBar->findCommandButton(p.arr[1].s.c_str());
+			std::string res = "gone";
+			if (o && b && b->getUpgradeTemplate())
+			{
+				res = availabilityName(static_cast<CommandAvailability>(TestApi::buttonState(b, o)));
+				if (res == "AVAILABLE")
+				{
+					AIGroupPtr group = TheAI->createGroup();
+					group->add(o);
+					group->queueUpgrade(b->getUpgradeTemplate());
+#if RETAIL_COMPATIBLE_AIGROUP
+					TheAI->destroyGroup(group);
+#else
+					group->removeAll();
+#endif
+				}
+			}
+			os << (first ? "" : ",") << jsonEscape(res); first = false;
+		}
+		os << "]";
+		return true;
+	}
+
 	// ws.power {id, power, target?|x,y} - fire a special power / ability (CaptureBuilding, hacker, superweapons...).
 	if (cmd == "ws.power")
 	{
@@ -1278,6 +1363,8 @@ bool workshopCommand(const std::string& cmd, const JVal& args, std::ostringstrea
 }
 
 } // anonymous namespace
+
+int TestApi::buttonState(const CommandButton* b, Object* o) { return TheControlBar->getCommandAvailability(b, o, nullptr); }
 
 struct TestApi::Impl
 {
@@ -1965,6 +2052,115 @@ struct TestApi::Impl
 			return;
 		}
 
+		if (cmd == "logic.get") // {ids:[..]|owner} on the server, a client or the original
+		{
+			std::ostringstream os;
+			os << "[";
+			bool first = true;
+			for (Object* o : wsObjects(args)) { os << (first ? "" : ",") << jsonEscape(logicLine(o)); first = false; }
+			os << "]";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+		if (cmd == "match.log") // {path, every:150} writes logicLine of every object each N frames; works in all three games
+		{
+			enqueueReply(sock, buildReply(id, matchLogStart(args.str("path"), args.i32("every", 150)), "{}", "cannot open the file"));
+			return;
+		}
+		if (cmd == "match.hot") // where units fight, die or use abilities now: [[id,template,owner,x,y,score],...]
+		{
+			enqueueReply(sock, buildReply(id, true, matchHot()));
+			return;
+		}
+		if (cmd == "match.fast") // {on} replay as fast as the PC can
+		{
+			TheWritableGlobalData->m_TiVOFastMode = args.flag("on") ? TRUE : FALSE;
+			enqueueReply(sock, buildReply(id, true, "{}"));
+			return;
+		}
+		if (cmd == "logic.enter") // {pairs:[[unit,container],...]} 1 = the mouse offers to enter
+		{
+			std::string s = "\"";
+			if (const JVal* pairs = args.get("pairs"))
+				for (const JVal& p : pairs->arr)
+				{
+					Object* o = p.arr.size() > 1 ? TheGameLogic->findObjectByID(static_cast<ObjectID>(p.arr[0].n)) : nullptr;
+					Object* t = o ? TheGameLogic->findObjectByID(static_cast<ObjectID>(p.arr[1].n)) : nullptr;
+					s += t && TheActionManager->canEnterObject(o, t, CMD_FROM_PLAYER, CHECK_CAPACITY) ? '1' : '0';
+				}
+			enqueueReply(sock, buildReply(id, true, s + "\""));
+			return;
+		}
+		if (cmd == "logic.play") // {player:2} a replay window (our stand-in for the original game) becomes that player, whose clicks then count
+		{
+			Player* p = TheRecorder && TheRecorder->isPlaybackMode() && ThePlayerList ? ThePlayerList->getNthPlayer(args.i32("player", 2)) : nullptr;
+			if (!p || !p->getPlayerTemplate() || !TheControlBar) { enqueueReply(sock, buildReply(id, false, "", "only in a replay, with a playing player")); return; }
+			rts::changeLocalPlayer(p);
+			s_playing = true;
+			enqueueReply(sock, buildReply(id, true, "{}"));
+			return;
+		}
+		// {clicks:[[[ids],"CommandButton"],...]} selects and presses the real button, as the mouse does. "queue:0" is the first entry
+		// of the production queue (a click cancels it), "build:<Template>",x,y places a building with the selected dozer.
+		if (cmd == "logic.click")
+		{
+			const JVal* clicks = args.get("clicks");
+			if (!clicks || clicks->type != JVal::Array || !TheControlBar || !TheInGameUI) { enqueueReply(sock, buildReply(id, false, "", "clicks missing")); return; }
+			std::ostringstream os;
+			os << "[";
+			bool first = true;
+			for (const JVal& c : clicks->arr)
+			{
+				if (c.type != JVal::Array || c.arr.empty()) continue;
+				TheInGameUI->deselectAllDrawables();
+				GameMessage* sel = TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP_NO_SOUND);
+				sel->appendBooleanArgument(TRUE);
+				for (const JVal& v : c.arr[0].arr)
+					if (Object* o = TheGameLogic->findObjectByID(static_cast<ObjectID>(v.n)))
+						if (o->getDrawable()) { sel->appendObjectIDArgument(o->getID()); TheInGameUI->selectDrawable(o->getDrawable()); }
+				TheControlBar->markUIDirty();
+				TheControlBar->update();
+				std::ostringstream bar;
+				GameWindow* hit = nullptr;
+				const std::string want = c.arr.size() > 1 ? c.arr[1].s : std::string();
+				for (int i = 0; i < MAX_COMMANDS_PER_SET; ++i)
+				{
+					GameWindow* bw = TheControlBar->m_commandWindows[i];
+					if (!bw || bw->winIsHidden()) continue;
+					const CommandButton* cb = static_cast<const CommandButton*>(GadgetButtonGetData(bw));
+					if (!cb) continue;
+					const bool on = (bw->winGetStatus() & WIN_STATUS_ENABLED) != 0;
+					bar << (i + 1) << ':' << cb->getName().str() << ':' << (on ? '1' : '0') << ' ';
+					if (!hit && on && !want.empty() && want == cb->getName().str()) hit = bw;
+				}
+				const int queueSlot = want.rfind("queue:", 0) == 0 ? std::atoi(want.c_str() + 6) : -1;
+				if (queueSlot >= 0 && queueSlot < static_cast<int>(MAX_BUILD_QUEUE_BUTTONS))
+				{
+					GameWindow* q = TheControlBar->m_queueData[queueSlot].control;
+					if (q && TheControlBar->m_queueData[queueSlot].type != PRODUCTION_INVALID) hit = q;
+				}
+				bool placed = false;
+				if (want.rfind("build:", 0) == 0 && c.arr.size() > 3)
+				{
+					if (const ThingTemplate* t = TheThingFactory->findTemplate(AsciiString(want.c_str() + 6), FALSE))
+					{
+						Coord3D at; at.x = static_cast<Real>(c.arr[2].n); at.y = static_cast<Real>(c.arr[3].n); at.z = TheTerrainLogic->getGroundHeight(at.x, at.y);
+						GameMessage* place = TheMessageStream->appendMessage(GameMessage::MSG_DOZER_CONSTRUCT);
+						place->appendIntegerArgument(t->getTemplateID());
+						place->appendLocationArgument(at);
+						place->appendRealArgument(t->getPlacementViewAngle());
+						placed = true;
+					}
+				}
+				if (hit) TheControlBar->processCommandUI(hit, GBM_SELECTED);
+				os << (first ? "" : ",") << "{\"bar\":" << jsonEscape(bar.str()) << ",\"pressed\":" << (hit || placed ? "true" : "false") << "}";
+				first = false;
+			}
+			os << "]";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+
 		if (cmd == "anim.trace")
 		{
 			g_animTrace.clear();
@@ -2626,6 +2822,7 @@ void TestApi::pump(uint32_t serverOverruns)
 	wsTraceTick();
 	if (TheGlobalData->m_connectAddr.isEmpty()) auditTick();
 	animTraceTick();
+	matchLogTick();
 	d.lastServerOverruns = serverOverruns;
 	const uint64_t now = nowWallMs();
 

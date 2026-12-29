@@ -89,7 +89,7 @@ public:
 	virtual const DamageInfo *getLastDamageInfo() const override { return &m_lastDamageInfo; }	///< return info on last damage dealt to this object
 	virtual const UnsignedInt *getLastDamageTimestamp() const override;	///< return frame of last damage, or nullptr if none
 	virtual const UnsignedInt *getLastHealingTimestamp() const override;	///< return frame of last healing, or nullptr if none
-	virtual void mirrorHealingFromNet() override;
+	virtual void mirrorHealingFromNet(Bool healing) override;
 	virtual ObjectID getClearableLastAttacker() const override { return (m_lastDamageCleared ? INVALID_ID : m_lastDamageInfo.in.m_sourceID); }
 	virtual void clearLastAttacker() override { m_lastDamageCleared = true; }
 
@@ -155,7 +155,8 @@ private:
 	DamageType						m_lastDamageFXDone;
 	DamageInfo						m_lastDamageInfo;				///< store the last DamageInfo object that we received
 	UnsignedInt						m_lastDamageTimestamp; 	///< frame of last damage dealt
-	UnsignedInt						m_lastHealingTimestamp; ///< frame of last healing dealt
+	mutable UnsignedInt		m_lastHealingTimestamp; ///< frame of last healing dealt
+	Bool									m_healingFromNet = FALSE;	///< netcode client only: the server says it is being healed
 	Bool									m_frontCrushed;
 	Bool									m_backCrushed;
 	Bool									m_lastDamageCleared;

@@ -62,9 +62,15 @@ public:
 	static void captureEva(const char* name, NetEventAudience defaultAudience, int defaultPlayer);
 	static void captureRadar(const char* name, const Coord3D* pos, NetEventAudience defaultAudience, int defaultPlayer);
 	static void captureText(const char* text, NetEventAudience defaultAudience, int defaultPlayer);
+	// The typed caption of a map script ("MC|milliseconds|label"). Maps show their intro in the script pass of frame 0, before
+	// the match start enables the bus: that one is kept and sent then.
+	static void captureCaption(const char* label, int milliseconds);
 	// TheSuperHackers @bugfix QA 2026-12-20 World floating text ('+$N' from hackers, supply docks, oil, crates): a TEXT event
 	// with a position and the color in secondaryId. Clients draw it with InGameUI::addFloatingText.
 	static void captureFloatingText(const char* text, const Coord3D* pos, uint32_t color);
+	// TheSuperHackers @bugfix QA 2026-12-29 Small pictures floating up in the world (promotion chevron, picked up crate, healed):
+	// FX event "WA:<animation>|<options>|<seconds>|<rise per second>". Clients draw it with InGameUI::addWorldAnimation.
+	static void captureWorldAnimation(const char* animation, const Coord3D* pos, uint32_t options, float seconds, float rise);
 	// TheSuperHackers @bugfix QA 2026-12-20 Particle systems that game logic creates directly (heal pulses, hacker disable
 	// sparks): an FX event named "PS:<template>". With attachId the position is the offset from that object;
 	// lifetimeFrames 0 keeps the template lifetime.
@@ -75,6 +81,9 @@ public:
 	// TheSuperHackers @bugfix QA 2026-12-28 Pictures made by logic only. "FI:<frames>" / "FO:<frames>": the object fades in / out (units
 	// of an ambush). "RP+<rope>|..." a rope let down from a helicopter at a place, "RP-" it is let go; the id is the server's drawable.
 	static void captureFade(uint32_t objId, const Coord3D* worldPos, bool in, uint32_t frames);
+	// TheSuperHackers @bugfix QA 2026-12-29 An object flashes once (being captured, changed sides, took a crate, got stealth):
+	// "CF:<red>|<green>|<blue>", the finished colour, which may be below zero. Clients used to guess the colour of the capturer.
+	static void captureFlash(uint32_t objId, const Coord3D* worldPos, float red, float green, float blue);
 	static void captureRope(uint32_t key, const Coord3D* top, const char* rope, float length, float dropSpeed, float width,
 		float red, float green, float blue, float wobbleLen, float wobbleAmp, float wobbleRate);
 	static void captureRopeEnd(uint32_t key);

@@ -229,6 +229,9 @@ public:
 	Weapon* getCurWeapon() { return m_weapons[m_curWeapon]; }
 	const Weapon* getCurWeapon() const { return m_weapons[m_curWeapon]; }
 	WeaponSlotType getCurWeaponSlot() const { return m_curWeapon; }
+#ifdef RTS_HAS_NETCODE
+	void setPresentationCurrentWeapon(WeaponSlotType slot) { if (slot < WEAPONSLOT_COUNT && m_weapons[slot]) m_curWeapon = slot; }
+#endif
 	Weapon* findWaypointFollowingCapableWeapon();
 	const Weapon* findAmmoPipShowingWeapon() const;
 	void weaponSetOnWeaponBonusChange(const Object *source);

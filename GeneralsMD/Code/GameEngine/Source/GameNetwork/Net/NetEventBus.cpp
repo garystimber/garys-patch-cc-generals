@@ -41,6 +41,7 @@ struct AudienceOverride
 };
 
 static bool                          g_enabled = false;
+static std::string                   g_startCaption; // see captureCaption
 static NetStringTable                g_stringTable;
 static std::vector<CapturedNetEvent> g_queue;
 static std::unordered_set<uint32_t> g_loops;
@@ -124,6 +125,9 @@ void pushEvent(
 void NetEventBus::setEnabled(bool enabled)
 {
 	g_enabled = enabled;
+	if (enabled && !g_startCaption.empty())
+		captureText(g_startCaption.c_str(), NetEventAudience::GLOBAL, 0);
+	g_startCaption.clear();
 }
 
 bool NetEventBus::isEnabled()
@@ -192,11 +196,31 @@ void NetEventBus::captureText(const char* text, NetEventAudience defaultAudience
 	pushEvent(NetEventKind::TEXT, text, nullptr, 0u, 0u, defaultAudience, defaultPlayer);
 }
 
+void NetEventBus::captureCaption(const char* label, int milliseconds)
+{
+	if (!label || !label[0])
+		return;
+	const std::string text = "MC|" + std::to_string(milliseconds) + "|" + label;
+	if (g_enabled)
+		captureText(text.c_str(), NetEventAudience::GLOBAL, 0);
+	else
+		g_startCaption = text;
+}
+
 void NetEventBus::captureFloatingText(const char* text, const Coord3D* pos, uint32_t color)
 {
 	if (pos == nullptr)
 		return;
 	pushEvent(NetEventKind::TEXT, text, pos, 0u, color != 0u ? color : 0xFFFFFFFFu, NetEventAudience::POSITIONAL, 0);
+}
+
+void NetEventBus::captureWorldAnimation(const char* animation, const Coord3D* pos, uint32_t options, float seconds, float rise)
+{
+	if (!g_enabled || !animation || !animation[0] || !pos)
+		return;
+	char numbers[64];
+	std::snprintf(numbers, sizeof(numbers), "|%u|%.3f|%.3f", static_cast<unsigned>(options), seconds, rise);
+	pushEvent(NetEventKind::FX, (std::string("WA:") + animation + numbers).c_str(), pos, 0u, 0u, NetEventAudience::POSITIONAL, 0);
 }
 
 void NetEventBus::captureParticle(const char* templateName, const Coord3D* pos, uint32_t attachId, uint32_t lifetimeFrames, bool tracked, const Coord3D* worldPos)
@@ -224,6 +248,15 @@ void NetEventBus::captureFade(uint32_t objId, const Coord3D* worldPos, bool in, 
 	if (!g_enabled || !worldPos)
 		return;
 	pushEvent(NetEventKind::FX, ((in ? "FI:" : "FO:") + std::to_string(frames)).c_str(), worldPos, objId, 0u, NetEventAudience::POSITIONAL, 0);
+}
+
+void NetEventBus::captureFlash(uint32_t objId, const Coord3D* worldPos, float red, float green, float blue)
+{
+	if (!g_enabled || !worldPos)
+		return;
+	char name[64];
+	std::snprintf(name, sizeof(name), "CF:%.3f|%.3f|%.3f", red, green, blue);
+	pushEvent(NetEventKind::FX, name, worldPos, objId, 0u, NetEventAudience::POSITIONAL, 0);
 }
 
 void NetEventBus::captureRope(uint32_t key, const Coord3D* top, const char* rope, float length, float dropSpeed, float width,

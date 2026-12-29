@@ -53,7 +53,7 @@
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/BodyModule.h"
-#include "GameLogic/Module/CommandSetUpgrade.h"
+#include "GameNetwork/Net/ControlState.h"
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/Module/OCLUpdate.h"
 #include "Common/GameUtility.h"
@@ -81,9 +81,21 @@ ClientSnapshotApplier& ClientSnapshotApplier::instance()
 int ClientSnapshotApplier::passengers(uint32_t parent, void (*visit)(Object*,void*), void* data) const
 {
 	if (!m_proxies.count(parent)) return -1;
-	const auto it = m_passengers.find(parent);
-	if (it == m_passengers.end()) return 0;
 	int count = 0;
+	// An Overlord passes everything on to the bunker on its back; any other add-on is its one passenger (OverlordContain).
+	const Object* container = TheGameLogic->findObjectByID(static_cast<ObjectID>(parent));
+	const ContainModuleInterface* contain = container ? container->getContain() : nullptr;
+	if (contain && (contain->isOverlordContain() || contain->isRiderChangeContain()))
+	{
+		if (Object* rider = displayRiderOf(container))
+		{
+			if (contain->isOverlordContain() && rider->getContain()) return passengers(static_cast<uint32_t>(rider->getID()), visit, data);
+			if (visit) visit(rider, data);
+			++count;
+		}
+	}
+	const auto it = m_passengers.find(parent);
+	if (it == m_passengers.end()) return count;
 	for (auto id : it->second) {
 		auto* passenger = TheGameLogic->findObjectByID(static_cast<ObjectID>(id));
 		if (!passenger || passenger->isDestroyed()) continue;
@@ -96,6 +108,25 @@ int ClientSnapshotApplier::passengers(uint32_t parent, void (*visit)(Object*,voi
 bool ClientSnapshotApplier::isProxy(uint32_t id) const
 {
 	return m_proxies.find(id) != m_proxies.end();
+}
+
+bool ClientSnapshotApplier::passengerCount(const Object* container, int& count, int& slots) const
+{
+	if (!container) return false;
+	struct Sum { int slots; } sum = { 0 };
+	const int n = passengers(static_cast<uint32_t>(container->getID()), [](Object* p, void* out) {
+		static_cast<Sum*>(out)->slots += std::max(1, static_cast<int>(p->getTransportSlotCount()));
+	}, &sum);
+	if (n < 0) return false;
+	count = n;
+	slots = sum.slots;
+	return true;
+}
+
+int ClientSnapshotApplier::buttonState(const Object* obj, const CommandButton* button) const
+{
+	const auto it = obj ? m_proxies.find(static_cast<uint32_t>(obj->getID())) : m_proxies.end();
+	return it == m_proxies.end() || !it->second.hasControl ? 0 : controlButtonState(obj, it->second.control, button);
 }
 
 bool ClientSnapshotApplier::isDisplayContained(const Object* obj) const
@@ -231,6 +262,7 @@ void ClientSnapshotApplier::reset()
 	m_cameraPositioned = false;
 	m_passengers.clear();
 	m_riders.clear();
+	m_windowGuns.clear();
 	m_proxies.clear();
 	m_recentOrigins = RecentEventOrigins{};
 	m_lastAppliedSeq = 0;
@@ -316,10 +348,6 @@ void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, cons
 			if (obj->getControllingPlayer() != newOwner)
 			{
 				obj->setTeam(newOwner->getDefaultTeam());
-				// TheSuperHackers @bugfix QA 2026-12-19 Object::defect flashes the captured object; mirror that on the client.
-				if (!isNew)
-					if (Drawable* draw = obj->getDrawable())
-						draw->flashAsSelected();
 			}
 		}
 		rec.ownerPlayerIndex = state.ownerPlayerIndex;
@@ -378,13 +406,9 @@ void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, cons
 	// Group 2: Health
 	if (BodyModuleInterface* body = obj->getBodyModule())
 	{
-		bool maxChanged = false;
 		const Real targetMax = dequantizeHealth(state.maxHealth);
 		if (targetMax >= 1.0f && std::fabs(body->getMaxHealth() - targetMax) > 0.5f)
-		{
-			maxChanged = true;
 			body->setMaxHealth(targetMax, SAME_CURRENTHEALTH);
-		}
 		const bool deferDamage = rec.hasDisplayedSample && !state.isGhost && !rec.hiddenByContainer && !hadUnderConstStatus && !wantUnderConstStatus;
 		const BodyDamageType oldDamageState = isNew ? BODY_PRISTINE : body->getDamageState();
 		const Real targetHp = dequantizeHealth(state.health);
@@ -394,8 +418,6 @@ void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, cons
 			s_deferDamageVisuals = deferDamage;
 			body->internalChangeHealth(delta);
 			s_deferDamageVisuals = false;
-			if (delta > 0.0f && !isNew && !maxChanged && !wantUnderConstStatus)
-				body->mirrorHealingFromNet();
 		}
 		// TheSuperHackers @bugfix QA 2026-12-20 Damage-state particles (TransitionDamageFX smoke/sparks) only start from
 		// attemptDamage, which never runs on the client.
@@ -437,8 +459,9 @@ void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, cons
 		Object* parent = TheGameLogic->findObjectByID(static_cast<ObjectID>(state.containedBy));
 		ContainModuleInterface* contain = parent ? parent->getContain() : nullptr;
 		// The client proxy is never really inside (its contain list is empty), so OverlordContain would answer
-		// "enclosing"; portable structures are exactly the riders it does not enclose.
-		if (contain && (obj->isKindOf(KINDOF_PORTABLE_STRUCTURE) || !contain->isEnclosingContainerFor(obj)))
+		// "enclosing"; portable structures are exactly the riders it does not enclose. Other containers do hide them (the flag
+		// of a propaganda officer and camouflage are props inside a soldier: their rank star was floating next to him).
+		if (contain && ((contain->isSpecialOverlordStyleContainer() && obj->isKindOf(KINDOF_PORTABLE_STRUCTURE)) || !contain->isEnclosingContainerFor(obj)))
 			isContained = false;
 	}
 	if (Drawable* draw = obj->getDrawable())
@@ -505,6 +528,15 @@ void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, cons
 		obj->setPresentationUpgrades(completed);
 		if (TheControlBar && obj->getDrawable() && obj->getDrawable()->isSelected())
 			TheControlBar->markUIDirty();
+	}
+
+	if (!state.isGhost && (!rec.hasControl || !(rec.control == state.control)))
+	{
+		if (showControlState(obj, state.control, rec.hasControl ? &rec.control : nullptr, state.ownerPlayerIndex == viewer) &&
+			TheControlBar && obj->getDrawable() && obj->getDrawable()->isSelected())
+			TheControlBar->markUIDirty();
+		rec.control = state.control;
+		rec.hasControl = true;
 	}
 
 	// Group 7: Veterancy (no audio/FX feedback on client proxy sync)
@@ -680,36 +712,8 @@ void ClientSnapshotApplier::applyPlayerState(const NetClient& client, const NetP
 		}
 		if (localPlayer->setPresentationUpgrades(completed, inProgress))
 		{
-			++m_upgradeVersion;
 			if (TheControlBar)
 				TheControlBar->markUIDirty();
-		}
-		applyPresentationCommandSets(localPlayer);
-	}
-}
-
-void ClientSnapshotApplier::applyPresentationCommandSets(Player* localPlayer)
-{
-	if (!localPlayer)
-		return;
-	static const NameKeyType cmdSetUpgradeKey = NAMEKEY("CommandSetUpgrade");
-	const UpgradeMaskType& mask = localPlayer->getCompletedUpgradeMask();
-	for (auto& entry : m_proxies)
-	{
-		if (entry.second.isGhost)
-			continue;
-		uint32_t& done = m_cmdSetVersion[entry.first];
-		if (done == m_upgradeVersion)
-			continue;
-		Object* obj = TheGameLogic->findObjectByID(static_cast<ObjectID>(entry.first));
-		if (!obj || obj->getControllingPlayer() != localPlayer)
-			continue;
-		done = m_upgradeVersion;
-		// Same order as the original: every CommandSetUpgrade whose triggers hold applies, the last one wins.
-		for (BehaviorModule** m = obj->getBehaviorModules(); *m; ++m)
-		{
-			if ((*m)->getModuleNameKey() == cmdSetUpgradeKey)
-				static_cast<CommandSetUpgrade*>(*m)->applyForPresentation(mask);
 		}
 	}
 }
@@ -745,6 +749,66 @@ void ClientSnapshotApplier::showShot(uint32_t id, int slot, unsigned barrel, uin
 	flags.set(s_shotFlags[slot][0]);
 	if (draw->getModelConditionFlags() != flags)
 		draw->replaceModelConditionFlags(flags, FALSE);
+}
+
+// TheSuperHackers @bugfix QA 2026-12-29 Soldiers shooting out of a building: the "GarrisonGun" barrel in the window, which
+// GarrisonContain makes in the original. No contain logic runs here; a soldier at a window is not at the building's position.
+void ClientSnapshotApplier::updateWindowGuns()
+{
+	static const ThingTemplate* gunTemplate = TheThingFactory->findTemplate("GarrisonGun", FALSE);
+	if (!gunTemplate || !TheGameClient) return;
+	const auto windowOf = [](const ProxyRecord& rec) -> const Object* {
+		if (rec.containedBy == 0u || !rec.hiddenByContainer || rec.isGhost) return nullptr;
+		const Object* soldier = TheGameLogic->findObjectByID(static_cast<ObjectID>(rec.objectID));
+		const Object* building = TheGameLogic->findObjectByID(static_cast<ObjectID>(rec.containedBy));
+		if (!soldier || !building || !building->getContain() || !building->getContain()->isGarrisonable()) return nullptr;
+		const Coord3D *a = soldier->getPosition(), *b = building->getPosition();
+		return std::fabs(a->x - b->x) + std::fabs(a->y - b->y) + std::fabs(a->z - b->z) > 1.0f ? soldier : nullptr;
+	};
+	for (auto it = m_windowGuns.begin(); it != m_windowGuns.end();)
+	{
+		Drawable* gun = TheGameClient->findDrawableByID(static_cast<DrawableID>(it->second.drawable));
+		const auto rec = m_proxies.find(it->first);
+		if (!gun || rec == m_proxies.end() || !windowOf(rec->second))
+		{
+			if (gun) TheGameClient->destroyDrawable(gun);
+			it = m_windowGuns.erase(it);
+			continue;
+		}
+		if (it->second.flashEnd >= 0 && m_renderFrame > it->second.flashEnd)
+		{
+			gun->clearModelConditionState(MODELCONDITION_FIRING_A);
+			it->second.flashEnd = -1;
+		}
+		++it;
+	}
+	for (const auto& entry : m_proxies)
+	{
+		const Object* soldier = windowOf(entry.second);
+		if (!soldier) continue;
+		WindowGun& slot = m_windowGuns[entry.first];
+		Drawable* gun = slot.drawable ? TheGameClient->findDrawableByID(static_cast<DrawableID>(slot.drawable)) : nullptr;
+		if (!gun)
+		{
+			gun = TheThingFactory->newDrawable(gunTemplate);
+			if (!gun) continue;
+			slot.drawable = static_cast<uint32_t>(gun->getID());
+			const Coord3D* b = TheGameLogic->findObjectByID(static_cast<ObjectID>(entry.second.containedBy))->getPosition();
+			gun->setOrientation(WWMath::Atan2(soldier->getPosition()->y - b->y, soldier->getPosition()->x - b->x)); // out of the window until the first shot
+		}
+		gun->setPosition(soldier->getPosition());
+	}
+}
+
+void ClientSnapshotApplier::showWindowShot(uint32_t id, const Coord3D& target, bool flash)
+{
+	const auto it = m_windowGuns.find(id);
+	Drawable* gun = it != m_windowGuns.end() ? TheGameClient->findDrawableByID(static_cast<DrawableID>(it->second.drawable)) : nullptr;
+	if (!gun) return;
+	gun->setOrientation(WWMath::Atan2(target.y - gun->getPosition()->y, target.x - gun->getPosition()->x));
+	if (!flash) return;
+	gun->setModelConditionState(MODELCONDITION_FIRING_A);
+	it->second.flashEnd = m_renderFrame + LOGICFRAMES_PER_SECOND / 7; // MUZZLE_FLASH_LIFETIME
 }
 
 void ClientSnapshotApplier::setAnimTime(uint32_t id, uint32_t tick, uint32_t packed)
@@ -813,6 +877,9 @@ void ClientSnapshotApplier::showLook(Object* obj, Drawable* draw, ProxyRecord& r
 		else if (old.decal == TERRAIN_DECAL_CHEMSUIT + 1) draw->setTerrainDecal(TERRAIN_DECAL_NONE);
 		else draw->setTerrainDecalFadeTarget(0.0f, -0.03f);
 	}
+	if (look.healing != old.healing)
+		if (BodyModuleInterface* body = obj->getBodyModule())
+			body->mirrorHealingFromNet(look.healing ? TRUE : FALSE);
 	if (look.hidden != old.hidden && !rec.hiddenByContainer)
 		draw->setDrawableHidden(look.hidden ? TRUE : FALSE);
 	if (look.scale != old.scale)
@@ -1021,7 +1088,7 @@ void ClientSnapshotApplier::applyIfNeeded(const NetClient& client)
 	if (stopped && previous >= 0 && latest >= previous) return;
 	if (seq == m_lastAppliedSeq)
 	{
-		if (std::floor(previous) != std::floor(m_renderFrame)) updatePresentationStates();
+		if (std::floor(previous) != std::floor(m_renderFrame)) { updatePresentationStates(); updateWindowGuns(); }
 		return;
 	}
 	m_lastAppliedSeq = seq;
@@ -1256,6 +1323,7 @@ void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs
 
 	Net::traceStep("presentation");
 	updatePresentationStates();
+	updateWindowGuns();
 }
 
 #include "ProxyLifecycleRegression.inl"

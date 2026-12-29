@@ -30,6 +30,10 @@
 // USER INCLUDES //////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/ClientSnapshotApplier.h"
+#endif
+
 #include "Common/GlobalData.h"
 #include "Common/Player.h"
 #include "Common/ThingTemplate.h"
@@ -202,6 +206,11 @@ Bool TransportContain::isValidContainerFor(const Object* rider, Bool checkCapaci
 	{
     Int containMax = getContainMax();
     Int containCount = getContainCount();
+#ifdef RTS_HAS_NETCODE
+		Int slots = 0;
+		if( TheGlobalData->m_connectAddr.isNotEmpty() && Net::ClientSnapshotApplier::instance().passengerCount( getObject(), containCount, slots ) )
+			return slots + transportSlotCount <= containMax;
+#endif
 
 		return (m_extraSlotsInUse + containCount + transportSlotCount <= containMax);
 

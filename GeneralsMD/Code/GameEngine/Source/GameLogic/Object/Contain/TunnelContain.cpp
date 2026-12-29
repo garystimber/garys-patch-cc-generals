@@ -40,6 +40,9 @@
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/OpenContain.h"
 #include "GameLogic/Module/TunnelContain.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/ClientSnapshotApplier.h"
+#endif
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
 
@@ -302,6 +305,13 @@ Bool TunnelContain::isValidContainerFor(const Object* obj, Bool checkCapacity) c
 	Player *owningPlayer = getObject()->getControllingPlayer();
 	if( owningPlayer && owningPlayer->getTunnelSystem() )
 	{
+#ifdef RTS_HAS_NETCODE
+		// TheSuperHackers @bugfix QA 2026-12-29 The tunnels of a netcode client are empty, the snapshots know who is inside.
+		Int count = 0, slots = 0;
+		if( checkCapacity && TheGlobalData->m_connectAddr.isNotEmpty() && Net::ClientSnapshotApplier::instance().passengerCount( getObject(), count, slots ) &&
+				count >= owningPlayer->getTunnelSystem()->getContainMax() )
+			return FALSE;
+#endif
 		return owningPlayer->getTunnelSystem()->isValidContainerFor( obj, checkCapacity );
 	}
 	return false;

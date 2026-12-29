@@ -642,6 +642,16 @@ enum CommandAvailability CPP_11(: Int)
 	COMMAND_CANT_AFFORD,
 };
 
+#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
+/// What the object itself says about a button, apart from money, technology and timers. The server sends it to the clients.
+enum ObjectLogicButton CPP_11(: Int)
+{
+	OBJECT_LOGIC_FREE,
+	OBJECT_LOGIC_BLOCKS,	///< the object is busy (moving, building, using the ability)
+	OBJECT_LOGIC_ACTIVE,	///< the button is switched on, or a stop button has something to stop
+};
+#endif
+
 enum ControlBarStages CPP_11(: Int)
 {
 	CONTROL_BAR_STAGE_DEFAULT = 0,		///< full view for the world to see
@@ -858,6 +868,13 @@ protected:
 
 	// the following methods are for updating the currently showing context
 	CommandAvailability getCommandAvailability( const CommandButton *command, Object *obj, GameWindow *win, GameWindow *applyToWin = nullptr, Bool forceDisabledEvaluation = FALSE ) const;
+#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
+	CommandAvailability getNativeCommandAvailability( const CommandButton *command, Object *obj, GameWindow *win, GameWindow *applyToWin, Bool forceDisabledEvaluation ) const;
+public:
+	static Bool dependsOnObjectLogic( const CommandButton *command );
+	static ObjectLogicButton getObjectLogicButton( const CommandButton *command, Object *obj );
+protected:
+#endif
 	void updateContextMultiSelect();
 	void updateContextPurchaseScience();
 	void updateContextCommand();

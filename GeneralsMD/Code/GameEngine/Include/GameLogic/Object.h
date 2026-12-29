@@ -342,6 +342,14 @@ public:
 	#if defined(RTS_HAS_NETCODE)
 	// UI mirror only; do not invoke gameplay upgrade callbacks on a proxy.
 	void setPresentationUpgrades(const UpgradeMaskType& mask) { m_objectUpgradesCompleted = mask; }
+	// What the server decided, without the effects of the gameplay setters (sounds, power, radar, drawable).
+	void setPresentationWeaponSet(const WeaponSetFlags& flags);
+	void setPresentationDisabled(const DisabledMaskType& mask);
+	void setPresentationScriptStatus(UnsignedByte bits) { m_scriptStatus = bits; }
+	void setPresentationWeaponBonus(WeaponBonusConditionFlags bits) { m_weaponBonusCondition = bits; }
+	void setPresentationCurrentWeapon(WeaponSlotType slot) { m_weaponSet.setPresentationCurrentWeapon(slot); }
+	UnsignedByte getScriptStatus() const { return m_scriptStatus; }
+	const AsciiString& getCommandSetOverride() const { return m_commandSetStringOverride; }
 #endif
 	const UpgradeMaskType& getObjectCompletedUpgradeMask() const { return m_objectUpgradesCompleted; } ///< Upgrades I complete locally
 

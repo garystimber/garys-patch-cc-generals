@@ -1573,8 +1573,22 @@ void ObjectCreationList::addObjectCreationNugget(ObjectCreationNugget* nugget)
 }
 
 //-------------------------------------------------------------------------------------------------
+// TheSuperHackers @bugfix QA 2026-12-29 On a network client every object comes from the server. A module that ran on a mirror (an upgrade
+// completing) made a second one that never went away: two ECM decals on one tower, repair drones nobody has.
+static inline Bool objectsComeFromServer()
+{
+#ifdef RTS_HAS_NETCODE
+	return TheGlobalData && !TheGlobalData->m_connectAddr.isEmpty();
+#else
+	return FALSE;
+#endif
+}
+
+//-------------------------------------------------------------------------------------------------
 Object* ObjectCreationList::createInternal( const Object* primaryObj, const Coord3D *primary, const Coord3D* secondary, Bool createOwner, UnsignedInt lifetimeFrames ) const
 {
+	if (objectsComeFromServer())
+		return nullptr;
 	DEBUG_ASSERTCRASH(primaryObj != nullptr, ("You should always call OCLs with a non-null primary Obj, even for positional calls, to get team ownership right"));
 	Object *theFirstObject = nullptr;
 	for (ObjectCreationNuggetVector::const_iterator i = m_nuggets.begin(); i != m_nuggets.end(); ++i)
@@ -1590,6 +1604,8 @@ Object* ObjectCreationList::createInternal( const Object* primaryObj, const Coor
 //-------------------------------------------------------------------------------------------------
 Object* ObjectCreationList::createInternal( const Object* primaryObj, const Coord3D *primary, const Coord3D* secondary, Real angle, UnsignedInt lifetimeFrames ) const
 {
+	if (objectsComeFromServer())
+		return nullptr;
 	DEBUG_ASSERTCRASH(primaryObj != nullptr, ("You should always call OCLs with a non-null primary Obj, even for positional calls, to get team ownership right"));
 	Object *theFirstObject = nullptr;
 	for (ObjectCreationNuggetVector::const_iterator i = m_nuggets.begin(); i != m_nuggets.end(); ++i)
@@ -1605,6 +1621,8 @@ Object* ObjectCreationList::createInternal( const Object* primaryObj, const Coor
 //-------------------------------------------------------------------------------------------------
 Object* ObjectCreationList::createInternal( const Object* primary, const Object* secondary, UnsignedInt lifetimeFrames ) const
 {
+	if (objectsComeFromServer())
+		return nullptr;
 	DEBUG_ASSERTCRASH(primary != nullptr, ("You should always call OCLs with a non-null primary Obj, even for positional calls, to get team ownership right"));
 	Object *theFirstObject = nullptr;
 	for (ObjectCreationNuggetVector::const_iterator i = m_nuggets.begin(); i != m_nuggets.end(); ++i)

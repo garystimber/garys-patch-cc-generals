@@ -27,6 +27,7 @@
 #include <unordered_map>
 #include <vector>
 
+class CommandButton;
 class Drawable;
 class Object;
 
@@ -45,6 +46,10 @@ public:
 	// Negative for non-proxies: caller must use the native inventory instead.
 	int passengers(uint32_t parent, void (*visit)(Object*,void*) = nullptr, void* data = nullptr) const;
 	bool isProxy(uint32_t id) const;
+	// What a container holds, for the checks that ask it on a client: false when it is not a proxy.
+	bool passengerCount(const Object* container, int& count, int& slots) const;
+	// See controlButtonState. 0 for non-proxies.
+	int buttonState(const Object* obj, const CommandButton* button) const;
 	bool isDisplayContained(const Object* obj) const;
 	Object* displayContainerOf(const Object* obj) const;
 	// TheSuperHackers @bugfix QA 2026-12-20 Client proxies are never really contained: the riding add-on (portable structure)
@@ -67,6 +72,7 @@ public:
 	// TheSuperHackers @bugfix QA 2026-12-28 The FIRING model state lasts one tick and snapshots come every second tick, so shots on
 	// the skipped ticks never played their firing animation. Every shot arrives as an event: show FIRING for one tick from it.
 	void showShot(uint32_t id, int slot, unsigned barrel, uint32_t tick, bool emptiesClip);
+	void showWindowShot(uint32_t id, const Coord3D& target, bool flash); // the same for someone shooting out of a building
 	void setAnimTime(uint32_t id, uint32_t tick, uint32_t packed);
 	// TheSuperHackers @bugfix QA 2026-12-28 The body gets its health as soon as it arrives, the picture runs a few ticks behind.
 	// While true, ActiveBody leaves the damaged model, smoke and sparks to updatePresentationStates; otherwise the model
@@ -111,6 +117,8 @@ private:
 		int      idleWorkerPlayer = -1; // player list this proxy sits in for the idle-worker button
 		bool     wasUnderConstruction = false;
 		uint16_t lastShroudClearingRange = 0;
+		NetControl control;               // on the proxy
+		bool     hasControl = false;
 		NetLook  look;                    // newest look received
 		NetLook  shownLook;               // look on screen
 		std::vector<std::pair<uint32_t, NetLook>> looks; // on their way to the screen, by tick
@@ -131,14 +139,12 @@ private:
 	// is never found and the client renders an off-map view (black screen). Point the camera at the local
 	// player's Command Center (or first own object) as soon as it arrives in a snapshot.
 	void ensureCameraOnOwnBase(const NetClient& client);
-	// TheSuperHackers @feature QA 2026-12-19 Re-apply CommandSetUpgrade swaps on own proxies from mirrored upgrades.
-	void applyPresentationCommandSets(Player* localPlayer);
-	uint32_t m_upgradeVersion = 1;
-	std::unordered_map<uint32_t, uint32_t> m_cmdSetVersion;
-
 	std::unordered_map<uint32_t, ProxyRecord> m_proxies;
 	std::unordered_map<uint32_t,std::vector<uint32_t>> m_passengers;
 	std::unordered_map<uint32_t,uint32_t> m_riders; // container id -> riding portable structure id (any owner)
+	struct WindowGun { uint32_t drawable = 0; double flashEnd = -1; };
+	std::unordered_map<uint32_t,WindowGun> m_windowGuns; // soldier id -> gun barrel in the window of the building
+	void updateWindowGuns();
 	RecentEventOrigins m_recentOrigins;
 	double m_renderFrame = -1;
 	float m_statsTime = 0;

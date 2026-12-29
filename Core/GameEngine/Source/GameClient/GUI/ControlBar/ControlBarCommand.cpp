@@ -1016,11 +1016,119 @@ static Int getRappellerCount(Object* obj)
 /** What's the status between 'obj' and the 'command' at present.  Can we do it?  Are
 	* we already doing it?  Can ya dig it? */
 //-------------------------------------------------------------------------------------------------
+#if defined(RTS_HAS_NETCODE) && defined(RTS_ZEROHOUR)
+// TheSuperHackers @bugfix QA 2026-12-29 A netcode client runs no logic, so its objects never move, build or use an ability as far
+// as the checks below can tell. The server evaluates those (getObjectLogicButton) and the client puts them on top.
+Bool ControlBar::dependsOnObjectLogic( const CommandButton *command )
+{
+	switch( command->getCommandType() )
+	{
+		case GUI_COMMAND_DOZER_CONSTRUCT:
+		case GUI_COMMAND_SPECIAL_POWER:
+		case GUI_COMMAND_SPECIAL_POWER_CONSTRUCT:
+		case GUI_COMMAND_EXECUTE_RAILED_TRANSPORT:
+		case GUI_COMMAND_TOGGLE_OVERCHARGE:
+		case GUI_COMMAND_HACK_INTERNET:
+			return TRUE;
+		case GUI_COMMAND_STOP:
+			return BitIsSet( command->getOptions(), OPTION_ONE );
+		default:
+			return BitIsSet( command->getOptions(), MUST_BE_STOPPED );
+	}
+}
+
+ObjectLogicButton ControlBar::getObjectLogicButton( const CommandButton *command, Object *obj )
+{
+	AIUpdateInterface *ai = obj->getAI();
+	if( BitIsSet( command->getOptions(), MUST_BE_STOPPED ) && ai && ai->isMoving() )
+		return OBJECT_LOGIC_BLOCKS;
+
+	switch( command->getCommandType() )
+	{
+		case GUI_COMMAND_DOZER_CONSTRUCT:
+		{
+			DozerAIInterface *dozer = ai ? ai->getDozerAIInterface() : nullptr;
+			return dozer && dozer->isTaskPending( DOZER_TASK_BUILD ) ? OBJECT_LOGIC_BLOCKS : OBJECT_LOGIC_FREE;
+		}
+		case GUI_COMMAND_EXECUTE_RAILED_TRANSPORT:
+		{
+			DockUpdateInterface *dock = obj->getDockUpdateInterface();
+			return dock && dock->isDockOpen() ? OBJECT_LOGIC_FREE : OBJECT_LOGIC_BLOCKS;
+		}
+		case GUI_COMMAND_HACK_INTERNET:
+		{
+			HackInternetAIInterface *hack = ai ? ai->getHackInternetAIInterface() : nullptr;
+			return hack && hack->isHackingPackingOrUnpacking() ? OBJECT_LOGIC_BLOCKS : OBJECT_LOGIC_FREE;
+		}
+		case GUI_COMMAND_TOGGLE_OVERCHARGE:
+			for( BehaviorModule **m = obj->getBehaviorModules(); *m; ++m )
+				if( OverchargeBehaviorInterface *obi = (*m)->getOverchargeBehaviorInterface() )
+					if( obi->isOverchargeActive() )
+						return OBJECT_LOGIC_ACTIVE;
+			return OBJECT_LOGIC_FREE;
+		case GUI_COMMAND_SPECIAL_POWER:
+		case GUI_COMMAND_SPECIAL_POWER_CONSTRUCT:
+		{
+			const SpecialPowerTemplate *power = command->getSpecialPowerTemplate();
+			if( power == nullptr )
+				return OBJECT_LOGIC_FREE;
+			if( SpecialAbilityUpdate *ability = obj->findSpecialAbilityUpdate( power->getSpecialPowerType() ) )
+				return ability->isPowerCurrentlyInUse( command ) ? OBJECT_LOGIC_BLOCKS : OBJECT_LOGIC_FREE;
+			if( power->getSpecialPowerType() == SPECIAL_CHANGE_BATTLE_PLANS )
+			{
+				static NameKeyType key_BattlePlanUpdate = NAMEKEY( "BattlePlanUpdate" );
+				BattlePlanUpdate *plans = (BattlePlanUpdate*)obj->findUpdateModule( key_BattlePlanUpdate );
+				return plans && ( plans->getCommandOption() & command->getOptions() ) ? OBJECT_LOGIC_ACTIVE : OBJECT_LOGIC_FREE;
+			}
+			return OBJECT_LOGIC_FREE;
+		}
+		case GUI_COMMAND_STOP:
+		{
+			static NameKeyType key_BattlePlanUpdate = NAMEKEY( "BattlePlanUpdate" );
+			BattlePlanUpdate *plans = (BattlePlanUpdate*)obj->findUpdateModule( key_BattlePlanUpdate );
+			return plans && plans->getActiveBattlePlan() != PLANSTATUS_BOMBARDMENT ? OBJECT_LOGIC_FREE : OBJECT_LOGIC_ACTIVE;
+		}
+		default:
+			return OBJECT_LOGIC_FREE;
+	}
+}
+
 CommandAvailability ControlBar::getCommandAvailability( const CommandButton *command,
 																												Object *obj,
 																												GameWindow *win,
 																												GameWindow *applyToWin,
 																												Bool forceDisabledEvaluation ) const
+{
+	const CommandAvailability result = getNativeCommandAvailability( command, obj, win, applyToWin, forceDisabledEvaluation );
+	if( TheGlobalData->m_connectAddr.isEmpty() || result == COMMAND_HIDDEN || result == COMMAND_NOT_READY )
+		return result;
+	if( command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT || command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_CONSTRUCT_FROM_SHORTCUT )
+		obj = ThePlayerList->getLocalPlayer() ? ThePlayerList->getLocalPlayer()->findMostReadyShortcutSpecialPowerForTemplate( command->getSpecialPowerTemplate() ) : nullptr;
+	const Int state = Net::ClientSnapshotApplier::instance().buttonState( obj, command );
+	if( state == OBJECT_LOGIC_BLOCKS )
+		return COMMAND_RESTRICTED;
+	if( state == OBJECT_LOGIC_ACTIVE )
+	{
+		if( command->getCommandType() == GUI_COMMAND_STOP )
+			return COMMAND_AVAILABLE;
+		if( result == COMMAND_AVAILABLE )
+			return COMMAND_ACTIVE;
+	}
+	return result;
+}
+
+CommandAvailability ControlBar::getNativeCommandAvailability( const CommandButton *command,
+																												Object *obj,
+																												GameWindow *win,
+																												GameWindow *applyToWin,
+																												Bool forceDisabledEvaluation ) const
+#else
+CommandAvailability ControlBar::getCommandAvailability( const CommandButton *command,
+																												Object *obj,
+																												GameWindow *win,
+																												GameWindow *applyToWin,
+																												Bool forceDisabledEvaluation ) const
+#endif
 {
 	if(	command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT ||
 			command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_CONSTRUCT_FROM_SHORTCUT )

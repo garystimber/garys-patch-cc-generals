@@ -638,7 +638,7 @@ void NetClient::poll()
 						for (const NetEvent& ev : evs)
 						{
 							++m_eventTotalCount;
-							if (m_mapLoaded) m_playback.push(ev);
+							if (m_mapLoaded || PlaybackQueue::isMessage(ev)) m_playback.push(ev);
 							const size_t kIdx = static_cast<size_t>(ev.kind);
 							if (kIdx < m_eventKindCounts.size())
 								++m_eventKindCounts[kIdx];

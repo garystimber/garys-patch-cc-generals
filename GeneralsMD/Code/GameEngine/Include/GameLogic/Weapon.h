@@ -678,6 +678,19 @@ public:
 	void setPreAttackFinishedFrame( UnsignedInt frameNum ) { m_whenPreAttackFinished = frameNum; }
 	void setLastReloadStartedFrame( UnsignedInt frameNum ) { m_whenLastReloadStarted = frameNum; }
 
+#ifdef RTS_HAS_NETCODE
+	// Netcode client: the state of the weapon on the server. ammo -1 = no clip, ready 0 = ready now.
+	void setPresentationState( WeaponStatus status, Int ammo, UnsignedInt ready, UnsignedInt start )
+	{
+		m_status = status;
+		if (ammo >= 0)
+			m_ammoInClip = status == RELOADING_CLIP ? m_template->getClipSize() : ammo; // full when the reload is over
+		m_whenPreAttackFinished = status == PRE_ATTACK ? ready : 0;
+		m_whenWeCanFireAgain = status == PRE_ATTACK ? 0 : ready;
+		m_whenLastReloadStarted = start;
+	}
+#endif
+
 	//Transfer the reload times and status from the passed in weapon.
 	void transferNextShotStatsFrom( const Weapon &weapon );
 

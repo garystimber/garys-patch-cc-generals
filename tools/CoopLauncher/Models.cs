@@ -321,8 +321,58 @@ namespace ZeroHourCoopLauncher
     {
         private static readonly JavaScriptSerializer Ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
 
+        // The player's settings live in the patch folder and, since v0.1.20, also in the Windows profile, so that a new version
+        // unpacked anywhere finds the nickname, the game folder and the rest. ZH_COOP_SETTINGS: another file, for tests.
+        public static string ProfilePath
+        {
+            get
+            {
+                string test = Environment.GetEnvironmentVariable("ZH_COOP_SETTINGS");
+                if (!string.IsNullOrEmpty(test)) return test;
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZeroHourCoop", "launcher.json");
+            }
+        }
+
+        public static bool FoundOutsideProfile { get; private set; }
+
+        // The file of the release ZIP has an empty clientId; one that a launcher has written has not.
+        private static bool IsPlayersFile(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return false;
+                var dict = Ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Encoding.UTF8));
+                return dict != null && GetStr(dict, "clientId", "").Length >= 4;
+            }
+            catch { return false; }
+        }
+
+        // The newest of profile and patch folder; if neither was ever used, the newest older version unpacked next to this one.
+        private static string FindPlayersFile(string launcherPath)
+        {
+            string best = new[] { ProfilePath, launcherPath }.Where(IsPlayersFile).OrderByDescending(p => File.GetLastWriteTimeUtc(p)).FirstOrDefault();
+            if (best != null) return best;
+            try
+            {
+                var parent = Directory.GetParent(Path.GetDirectoryName(launcherPath));
+                if (parent != null)
+                    best = parent.GetDirectories()
+                        .Where(d => File.Exists(Path.Combine(d.FullName, "ZeroHourCoopLauncher.exe")))
+                        .Select(d => Path.Combine(d.FullName, "launcher.json"))
+                        .Where(IsPlayersFile).OrderByDescending(p => File.GetLastWriteTimeUtc(p)).FirstOrDefault();
+            }
+            catch { }
+            return best ?? launcherPath;
+        }
+
         public static LauncherConfig LoadLauncher(string launcherPath, string matchPath, string joinPath, bool isRepoMode)
         {
+            FoundOutsideProfile = false;
+            if (!isRepoMode)
+            {
+                launcherPath = FindPlayersFile(launcherPath);
+                FoundOutsideProfile = launcherPath != ProfilePath && IsPlayersFile(launcherPath);
+            }
             var cfg = new LauncherConfig
             {
                 Mode = isRepoMode ? "local" : "online",
@@ -385,6 +435,21 @@ namespace ZeroHourCoopLauncher
             }
             catch { }
             return cfg;
+        }
+
+        // Both places; a folder that cannot be written (Program Files) must not cost the player the settings.
+        public static void SavePlayer(string launcherPath, LauncherConfig cfg, bool isRepoMode)
+        {
+            try { SaveLauncher(launcherPath, cfg); } catch { }
+            if (isRepoMode) return;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(ProfilePath));
+                string fresh = ProfilePath + ".new";
+                SaveLauncher(fresh, cfg);
+                if (File.Exists(ProfilePath)) File.Replace(fresh, ProfilePath, null); else File.Move(fresh, ProfilePath);
+            }
+            catch { }
         }
 
         public static void SaveLauncher(string path, LauncherConfig cfg)

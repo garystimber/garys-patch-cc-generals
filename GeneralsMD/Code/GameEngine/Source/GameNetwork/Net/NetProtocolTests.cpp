@@ -1141,6 +1141,11 @@ int main()
 	for (unsigned n=0; n<Net::MAX_EVENTS_PER_BATCH; ++n) EXPECT_TRUE(queue.push(event));
 	EXPECT_TRUE(!queue.push(event));
 	EXPECT_TRUE(!queue.pop(45,event));
+	// A message still shows when it is late, unless it floats at a place in the world.
+	event.kind=Net::NetEventKind::TEXT; event.hasPosition=true; event.frame=0; event.nameId=4; EXPECT_TRUE(queue.push(event));
+	event.hasPosition=false; event.nameId=5; EXPECT_TRUE(queue.push(event));
+	EXPECT_TRUE(queue.pop(200,event) && event.nameId==5);
+	EXPECT_TRUE(!queue.pop(200,event));
 	testPresentationTiming();
 	testFrameBounds();
 	testHandshakeRoundTripAndErrors();
@@ -1207,7 +1212,7 @@ int main()
 		plain.objectID = 501u;
 		plain.maxHealth = plain.health = Net::quantizeHealth(100.f);
 		Net::NetObjectState full = plain;
-		full.look.tint = 17u; full.look.decal = 3u; full.look.hidden = true; full.look.scale = 1280u;
+		full.look.tint = 17u; full.look.decal = 3u; full.look.hidden = true; full.look.healing = true; full.look.scale = 1280u;
 		full.look.move[0] = -40; full.look.move[2] = 32767; full.look.tilt[1] = -127;
 		full.look.clip[2] = 1u; full.look.clip[3] = 40u;
 		full.look.parts = "+BRLGR;-BRLBL;";
@@ -1233,6 +1238,54 @@ int main()
 		full.look.parts.assign(Net::MAX_LOOK_PARTS_BYTES + 1, 'x');
 		buf.clear();
 		EXPECT_TRUE(!Net::encodeSnapshotPayload(10u, 0u, true, 0u, { full }, p, nullptr, nullptr, buf));
+	}
+
+	// Protocol v18: GROUP_CONTROL round-trip, owner-only part, delta, limits, damaged data and stateHash sensitivity.
+	{
+		Net::NetObjectState plain{};
+		plain.objectID = 502u;
+		plain.maxHealth = plain.health = Net::quantizeHealth(100.f);
+		Net::NetObjectState full = plain;
+		Net::NetControl& c = full.control;
+		c.disabled = 0x1024u; c.weaponSet = 1u << 14; c.locoSet = 7u; c.loco = 3u;
+		c.commandSet = "Boss_ChinaTankEmperorBattleBunkerCommandSet"; c.executed = std::string("\x13\0\x80", 3);
+		c.armorSet = 8u; c.script = 5u; c.curWeapon = 2u; c.blocked = 1u << 17; c.active = 3u; c.weaponBonus = 0x80000001u;
+		c.weapons[0].sent = true; c.weapons[0].status = 1u; c.weapons[0].ammo = 2u; c.weapons[0].readyFrame = 5000u; c.weapons[0].startFrame = 4000u;
+		c.weapons[2].sent = true; c.weapons[2].ammo = 0xFFFFu;
+		EXPECT_EQ(Net::diffObjectGroups(plain, full), Net::GROUP_CONTROL);
+		Net::NetPlayerState p{};
+		const uint32_t hPlain = Net::computeSnapshotStateHash({ plain }, p), hFull = Net::computeSnapshotStateHash({ full }, p);
+		EXPECT_TRUE(hPlain != hFull);
+		std::vector<uint8_t> buf;
+		std::vector<Net::NetObjectState> objs;
+		Net::NetPlayerState outP;
+		Net::SnapshotHeader hdr{};
+		EXPECT_TRUE(Net::encodeSnapshotPayload(10u, 0u, true, hFull, { full }, p, nullptr, nullptr, buf));
+		for (size_t cut = 0; cut < buf.size(); ++cut)
+		{
+			std::vector<Net::NetObjectState> partial;
+			EXPECT_TRUE(!Net::decodeAndApplySnapshotPayload(buf.data(), cut, hdr, partial, outP));
+		}
+		EXPECT_TRUE(Net::decodeAndApplySnapshotPayload(buf.data(), buf.size(), hdr, objs, outP));
+		EXPECT_EQ(objs.size(), 1u);
+		EXPECT_TRUE(objs[0].control == c);
+		EXPECT_EQ(Net::computeSnapshotStateHash(objs, outP), hFull);
+		Net::NetObjectState seen = full; // what another player gets
+		seen.control.clearPrivate();
+		EXPECT_EQ(seen.control.disabled, c.disabled);
+		EXPECT_EQ(seen.control.weaponSet, c.weaponSet);
+		EXPECT_EQ(seen.control.weaponBonus, c.weaponBonus & Net::NetControl::ICON_BONUSES);
+		EXPECT_TRUE(seen.control.samePrivate(Net::NetControl()));
+		const std::vector<Net::NetObjectState> base = { full };
+		buf.clear();
+		EXPECT_TRUE(Net::encodeSnapshotPayload(12u, 10u, true, Net::computeSnapshotStateHash({ seen }, p), { seen }, p, &base, &p, buf));
+		EXPECT_TRUE(Net::decodeAndApplySnapshotPayload(buf.data(), buf.size(), hdr, objs, outP));
+		EXPECT_TRUE(objs[0].control == seen.control);
+		auto refuses = [&p, &buf](const Net::NetObjectState& s) { buf.clear(); return !Net::encodeSnapshotPayload(10u, 0u, true, 0u, { s }, p, nullptr, nullptr, buf); };
+		Net::NetObjectState bad = full; bad.control.commandSet.assign(Net::MAX_CONTROL_NAME_BYTES + 1, 'x'); EXPECT_TRUE(refuses(bad));
+		bad = full; bad.control.executed.assign(Net::MAX_CONTROL_EXECUTED_BYTES + 1, '\1'); EXPECT_TRUE(refuses(bad));
+		bad = full; bad.control.loco = 16u; EXPECT_TRUE(refuses(bad));
+		bad = full; bad.control.weapons[0].startFrame = 5001u; EXPECT_TRUE(refuses(bad));
 	}
 
 	// Protocol v14: match pause control messages.
@@ -1442,7 +1495,7 @@ int main()
 
 	// Protocol v16: WEAPON_FIRE events (client replays shots on its own drawable).
 	{
-		EXPECT_EQ(Net::PROTOCOL_VERSION, 17);
+		EXPECT_EQ(Net::PROTOCOL_VERSION, 18);
 		EXPECT_EQ(static_cast<int>(Net::NetEventKind::WEAPON_FIRE), 5);
 		EXPECT_EQ(std::string(Net::netEventKindToString(Net::NetEventKind::WEAPON_FIRE)), std::string("WEAPON_FIRE"));
 

@@ -100,6 +100,10 @@ public:
 	virtual void iterateContained( ContainIterateFunc func, void *userData, Bool reverse ) override;
 	virtual UnsignedInt getContainCount() const override;
 	virtual Int getContainMax() const override;
+#ifdef RTS_HAS_NETCODE
+	virtual Bool isOverlordContain() const override { return TRUE; }
+#endif
+	ContainModuleInterface *getContainToAsk() const; ///< getRedirectedContain, also on a netcode client
 	virtual const ContainedItemsList* getContainedItemsList() const override;
 	virtual Bool isContained( const Object *obj ) const override;
 

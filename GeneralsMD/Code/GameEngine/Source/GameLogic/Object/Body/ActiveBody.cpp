@@ -1361,14 +1361,17 @@ const UnsignedInt *ActiveBody::getLastDamageTimestamp() const
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
-void ActiveBody::mirrorHealingFromNet()
+void ActiveBody::mirrorHealingFromNet(Bool healing)
 {
-	m_lastHealingTimestamp = TheGameLogic->getFrame();
+	m_healingFromNet = healing;
+	m_lastHealingTimestamp = InvalidBodyTimestamp;
 }
 
 //-------------------------------------------------------------------------------------------------
 const UnsignedInt *ActiveBody::getLastHealingTimestamp() const
 {
+	if (m_healingFromNet)
+		m_lastHealingTimestamp = TheGameLogic->getFrame();
 #if RETAIL_COMPATIBLE_CRC
 	return &m_lastHealingTimestamp;
 #else

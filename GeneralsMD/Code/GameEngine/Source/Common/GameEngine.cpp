@@ -93,6 +93,7 @@
 #include <set>
 #include "GameLogic/SidesList.h"
 
+#include "GameClient/Anim2D.h"
 #include "GameClient/ClientInstance.h"
 #include "GameClient/FXList.h"
 #include "GameClient/GameClient.h"
@@ -1318,23 +1319,6 @@ static void playNetworkEvents(Net::NetClient& client, double frame)
 					break;
 				}
 				TheAudio->addAudioEvent(&audio);
-				// TheSuperHackers @bugfix QA 2026-12-19 The capture tick sound arrives, but the matching flash on the
-				// building (SpecialAbilityUpdate, drawable-side on the server) did not. Replay it with the tick.
-				if (ev.hasObjectId && TheGameLogic && ThePlayerList &&
-					name == TheAudio->getMiscAudio()->m_defectorTimerTickSound.getEventName().str())
-				{
-					Object* target = TheGameLogic->findObjectByID(static_cast<ObjectID>(ev.objectId));
-					Drawable* targetDraw = target ? target->getDrawable() : nullptr;
-					const Player* local = ThePlayerList->getLocalPlayer();
-					if (targetDraw && local)
-					{
-						// The capturer is the enemy of the building; from our side that is us, unless it is our building.
-						RGBColor color;
-						color.setFromInt(target->getControllingPlayer() == local ? 0xFFFFFFFF : local->getPlayerColor());
-						targetDraw->saturateRGB(color, TheGlobalData->m_selectionFlashSaturationFactor);
-						targetDraw->flashAsSelected(&color);
-					}
-				}
 			}
 			break;
 		case Net::NetEventKind::FX:
@@ -1360,6 +1344,26 @@ static void playNetworkEvents(Net::NetClient& client, double frame)
 			if (name.compare(0, 3, "AL-") == 0)
 			{
 				if (ev.hasSecondaryId) stopNetLoop(ev.secondaryId);
+				break;
+			}
+			if (name.compare(0, 3, "WA:") == 0)
+			{
+				const size_t bar = name.find('|');
+				unsigned options = 0;
+				float seconds = 0, rise = 0;
+				if (bar != std::string::npos && TheInGameUI && TheAnim2DCollection &&
+					std::sscanf(name.c_str() + bar, "|%u|%f|%f", &options, &seconds, &rise) == 3)
+					TheInGameUI->addWorldAnimation(TheAnim2DCollection->findTemplate(name.substr(3, bar - 3).c_str()), &pos,
+						static_cast<WorldAnimationOptions>(options), seconds, rise);
+				break;
+			}
+			if (name.compare(0, 3, "CF:") == 0)
+			{
+				RGBColor color;
+				Object* flashed = ev.hasObjectId && TheGameLogic ? TheGameLogic->findObjectByID(static_cast<ObjectID>(ev.objectId)) : nullptr;
+				if (flashed && flashed->getDrawable() &&
+					std::sscanf(name.c_str(), "CF:%f|%f|%f", &color.red, &color.green, &color.blue) == 3)
+					flashed->getDrawable()->flashAsSelected(&color);
 				break;
 			}
 			if (name.compare(0, 3, "RP+") == 0 || name.compare(0, 3, "RP-") == 0)
@@ -1431,6 +1435,8 @@ static void playNetworkEvents(Net::NetClient& client, double frame)
 				const FXList* fx = info.fxSuppressed ? nullptr :
 					(info.detonation ? wt->getProjectileDetonateFX(vet) : wt->getFireFX(vet));
 				const Coord3D targetPos = pos;
+				if (!info.detonation)
+					Net::ClientSnapshotApplier::instance().showWindowShot(ev.objectId, targetPos, wt->getDamageType() != DAMAGE_POISON);
 				const WeaponBonus bonus;
 				const Object* shooter = TheGameLogic->findObjectByID(static_cast<ObjectID>(ev.objectId));
 				Drawable* draw = shooter ? shooter->getDrawable() : nullptr;
@@ -1489,6 +1495,13 @@ static void playNetworkEvents(Net::NetClient& client, double frame)
 		case Net::NetEventKind::TEXT:
 			if (TheInGameUI)
 			{
+				if (name.compare(0, 3, "MC|") == 0)
+				{
+					const size_t bar = name.find('|', 3);
+					if (bar != std::string::npos)
+						TheInGameUI->militarySubtitle(name.c_str() + bar + 1, std::atoi(name.c_str() + 3));
+					break;
+				}
 				UnicodeString text;
 				Bool found = FALSE;
 				if (TheGameText && name.find(':') != std::string::npos) text = TheGameText->fetch(name.c_str(),&found);

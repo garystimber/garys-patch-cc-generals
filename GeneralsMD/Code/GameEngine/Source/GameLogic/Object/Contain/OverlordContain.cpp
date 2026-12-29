@@ -34,6 +34,10 @@
 
 // USER INCLUDES //////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/ClientSnapshotApplier.h"
+#endif
 #include "Common/GlobalData.h"
 #include "Common/Player.h"
 #include "Common/Xfer.h"
@@ -182,6 +186,21 @@ void OverlordContain::onBodyDamageStateChange( const DamageInfo* damageInfo,
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
+#ifdef RTS_HAS_NETCODE
+// TheSuperHackers @bugfix QA 2026-12-29 On a netcode client nothing is really contained; the bunker is known from the snapshots.
+// Without it an Overlord with a bunker had one place and infantry could not be ordered in. Only for questions: entering,
+// leaving and dying never happen on a client.
+ContainModuleInterface *OverlordContain::getContainToAsk() const
+{
+	if( TheGlobalData->m_connectAddr.isEmpty() )
+		return getRedirectedContain();
+	Object *rider = Net::ClientSnapshotApplier::instance().displayRiderOf( getObject() );
+	return rider ? rider->getContain() : nullptr;
+}
+#else
+ContainModuleInterface *OverlordContain::getContainToAsk() const { return getRedirectedContain(); }
+#endif
+
 ContainModuleInterface *OverlordContain::getRedirectedContain() const
 {
 	// Naturally, I can not use a redirectible convenience function
@@ -265,10 +284,10 @@ void OverlordContain::onCapture( Player *oldOwner, Player *newOwner )
 //-------------------------------------------------------------------------------------------------
 Bool OverlordContain::isGarrisonable() const
 {
-	if( getRedirectedContain() == nullptr )
+	if( getContainToAsk() == nullptr )
 		return FALSE;
 
-	return getRedirectedContain()->isGarrisonable();
+	return getContainToAsk()->isGarrisonable();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -440,10 +459,10 @@ void OverlordContain::onRemoving( Object *obj )
 Bool OverlordContain::isValidContainerFor(const Object* obj, Bool checkCapacity) const
 {
 	// Do you mean me the Overlord, or my behavior of passing stuff on to my passengers?
-	if( getRedirectedContain() == nullptr )
+	if( getContainToAsk() == nullptr )
 		return TransportContain::isValidContainerFor( obj, checkCapacity );
 
-	return getRedirectedContain()->isValidContainerFor( obj, checkCapacity );
+	return getContainToAsk()->isValidContainerFor( obj, checkCapacity );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -478,10 +497,10 @@ Bool OverlordContain::getContainerPipsToShow(Int& numTotal, Int& numFull)
 Int OverlordContain::getContainMax() const
 {
 	// Do you mean me the Overlord, or my behavior of passing stuff on to my passengers?
-	if( getRedirectedContain() == nullptr )
+	if( getContainToAsk() == nullptr )
 		return TransportContain::getContainMax();
 
-	return getRedirectedContain()->getContainMax();
+	return getContainToAsk()->getContainMax();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -521,10 +540,10 @@ Bool OverlordContain::isEnclosingContainerFor( const Object *obj ) const
 Bool OverlordContain::isDisplayedOnControlBar() const
 {
 	// Do you mean me the Overlord, or my behavior of passing stuff on to my passengers?
-	if( getRedirectedContain() == nullptr )
+	if( getContainToAsk() == nullptr )
 		return FALSE;//No need to call up inheritance, this is a module based question, and I say no.
 
-	return getRedirectedContain()->isDisplayedOnControlBar();
+	return getContainToAsk()->isDisplayedOnControlBar();
 }
 
 //-------------------------------------------------------------------------------------------------

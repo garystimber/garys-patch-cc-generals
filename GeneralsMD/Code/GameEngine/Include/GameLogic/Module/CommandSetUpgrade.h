@@ -61,9 +61,6 @@ public:
 	CommandSetUpgrade( Thing *thing, const ModuleData* moduleData );
 	// virtual destructor prototype defined by MemoryPoolObject
 
-	// TheSuperHackers @feature QA 2026-12-19 Net client: re-apply this command set from the mirrored player upgrades
-	// (UI only; the client never runs gameplay upgrade modules). Returns TRUE if its trigger conditions hold.
-	Bool applyForPresentation( const UpgradeMaskType& playerMask );
 
 protected:
 	virtual void upgradeImplementation( ) override; ///< Here's the actual work of Upgrading

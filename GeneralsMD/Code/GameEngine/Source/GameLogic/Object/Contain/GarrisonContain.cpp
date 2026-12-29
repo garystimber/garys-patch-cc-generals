@@ -30,6 +30,10 @@
 // USER INCLUDES //////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/ClientSnapshotApplier.h"
+#endif
+
 #include "Common/GameState.h"
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
@@ -573,6 +577,11 @@ Bool GarrisonContain::isValidContainerFor(const Object* obj, Bool checkCapacity)
 		{
 			Int garrisonMax = getContainMax();
 			Int containCount = getContainCount();
+#ifdef RTS_HAS_NETCODE
+			Int slots = 0;
+			if( TheGlobalData->m_connectAddr.isNotEmpty() )
+				Net::ClientSnapshotApplier::instance().passengerCount( getObject(), containCount, slots );
+#endif
 			return ( containCount < garrisonMax );
 		}
 		else

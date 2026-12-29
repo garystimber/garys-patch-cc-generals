@@ -2387,6 +2387,13 @@ namespace ZeroHourCoopLauncher
             return SanitizeNick(_txtPlayerName != null ? _txtPlayerName.Text : _cfg.PlayerName);
         }
 
+        // At a real start: settings found in an older version's folder are kept from now on.
+        public void KeepSettings()
+        {
+            if (!JsonConfigStore.FoundOutsideProfile) return;
+            JsonConfigStore.SavePlayer(_paths.LauncherJsonPath, _cfg, _paths.IsRepoMode);
+        }
+
         private void SaveConfig()
         {
             _cfg.Mode = _isOnlineMode ? "online" : "local";
@@ -2401,7 +2408,7 @@ namespace ZeroHourCoopLauncher
             }
             _cfg.Windowed = _chkWindowed.IsChecked == true;
             _cfg.AutoLaunch = _chkAutoLaunch.IsChecked == true;
-            try { JsonConfigStore.SaveLauncher(_paths.LauncherJsonPath, _cfg); } catch { }
+            JsonConfigStore.SavePlayer(_paths.LauncherJsonPath, _cfg, _paths.IsRepoMode);
         }
 
         private static List<LobbySlotInfo> CloneSlots(List<LobbySlotInfo> src)

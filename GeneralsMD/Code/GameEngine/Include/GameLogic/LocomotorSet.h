@@ -103,6 +103,10 @@ public:
 	void addLocomotor(const LocomotorTemplate* lt);
 
 	Locomotor* findLocomotor(LocomotorSurfaceTypeMask t);
+#ifdef RTS_HAS_NETCODE
+	Int indexOf(const Locomotor* l) const { for (size_t i = 0; i < m_locomotors.size(); ++i) if (m_locomotors[i] == l) return static_cast<Int>(i); return 0; }
+	Locomotor* getNth(size_t i) const { return i < m_locomotors.size() ? m_locomotors[i] : nullptr; }
+#endif
 
 	void xferSelfAndCurLocoPtr(Xfer *xfer, Locomotor** loco);
 

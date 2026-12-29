@@ -141,16 +141,3 @@ void CommandSetUpgrade::loadPostProcess()
 	UpgradeModule::loadPostProcess();
 
 }
-
-// ------------------------------------------------------------------------------------------------
-// TheSuperHackers @feature QA 2026-12-19 Net client: proxies never run upgrade modules, so a command set
-// swapped by a player upgrade (e.g. Contra Superweapon dozer after the technology path choice) stayed on
-// the old buttons. The client mirrors completed player upgrades; re-run the same swap as presentation.
-// ------------------------------------------------------------------------------------------------
-Bool CommandSetUpgrade::applyForPresentation( const UpgradeMaskType& playerMask )
-{
-	if (!testUpgradeConditions(playerMask))
-		return FALSE;
-	upgradeImplementation();
-	return TRUE;
-}

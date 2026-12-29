@@ -57,6 +57,11 @@ public:
 	virtual Bool isSubObjectsUpgrade() = 0;
 	virtual void forceRefreshUpgrade() = 0;
 	virtual Bool testUpgradeConditions( const UpgradeMaskType& keyMask ) const = 0;
+#ifdef RTS_HAS_NETCODE
+	// Netcode client: the module has run on the server. Not isAlreadyUpgraded, or the proxy would act on it (radar, death weapons).
+	virtual Bool isExecutedOnServer() const = 0;
+	virtual void setExecutedOnServer( Bool e ) = 0;
+#endif
 
 };
 
@@ -123,6 +128,10 @@ public:
 	virtual Bool wouldUpgrade( const UpgradeMaskType& keyMask ) const override;
 	virtual Bool resetUpgrade( const UpgradeMaskType& keyMask ) override;
 	virtual Bool testUpgradeConditions( const UpgradeMaskType& keyMask ) const override;
+#ifdef RTS_HAS_NETCODE
+	virtual Bool isExecutedOnServer() const override { return m_executedOnServer; }
+	virtual void setExecutedOnServer( Bool e ) override { m_executedOnServer = e; }
+#endif
 
 protected:
 
@@ -146,6 +155,9 @@ protected:
 
 private:
 	Bool m_upgradeExecuted;				///< Upgrade only executes once
+#ifdef RTS_HAS_NETCODE
+	Bool m_executedOnServer = FALSE;
+#endif
 
 };
 

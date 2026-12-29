@@ -107,3 +107,15 @@ Each scenario is then a deterministic and fast regression. The VM is only needed
   - `net-proxy-lifecycle` PASS.
 - With `-testApi` but no commands, the same CRCs hold and a 4v4 shows no measurable tick cost.
 - The friend-package build refuses `-testApi` with a clear error.
+
+## Added later: comparing whole matches and unit logic (2026-12-29)
+These work in the server, in a client and in a replay window, which stands in for the original game (same commands, same object ids).
+- `match.log {path, every:150}`: one line per object every N frames (state, buttons, weapons, passengers, position). Compare the files of
+  two games to find objects that are missing or stay different.
+- `match.hot`: where units fight, die or use abilities right now: `[[id,template,owner,x,y,score],...]`. Tells a camera script where to look.
+- `match.fast {on}`: play a replay as fast as the PC can.
+- `logic.get {ids|owner}`, `logic.enter {pairs}`, `logic.click {clicks}`: the state line, the "may enter" cursor, a press of a command button.
+- `logic.play {player}`: a replay window becomes that player, whose clicks then count.
+- `ws.purchases`, `ws.buy {pairs}`: every upgrade button of a unit; buy one with all checks of the original.
+- `ZH_CRC_PARTS=1` (environment): prints the checksum of a frame part by part, with the pathfinder and the unit groups, to find why a replay
+  leaves the recorded match. Workshop commands (`ws.money`, `ws.spawn`) are not in the replay and always lead to a mismatch.

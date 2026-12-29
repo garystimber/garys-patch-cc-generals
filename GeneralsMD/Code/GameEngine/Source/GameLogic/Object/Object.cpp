@@ -2164,6 +2164,18 @@ void Object::setDisabled( DisabledType type )
 }
 
 //-------------------------------------------------------------------------------------------------
+// TheSuperHackers @bugfix QA 2026-12-29 A network client shows the tint of the object on the server (NetLook::tint). Adding its own made
+// buildings black that were built without power; the original only darkens those that lose it.
+static inline Bool tintComesFromServer()
+{
+#ifdef RTS_HAS_NETCODE
+	return TheGlobalData && !TheGlobalData->m_connectAddr.isEmpty();
+#else
+	return FALSE;
+#endif
+}
+
+//-------------------------------------------------------------------------------------------------
 void Object::setDisabledUntil( DisabledType type, UnsignedInt frame )
 {
 	Bool edgeCase = !isDisabled();
@@ -2217,7 +2229,7 @@ void Object::setDisabledUntil( DisabledType type, UnsignedInt frame )
 		m_disabledTillFrame[ type ] = frame;
 		m_disabledMask.set( type, frame > TheGameLogic->getFrame() );
 
-		if( m_drawable )
+		if( m_drawable && !tintComesFromServer() )
 		{
 			if( isDisabled() )
 			{
@@ -2414,7 +2426,7 @@ Bool Object::clearDisabled( DisabledType type )
 	if( myFlagsMinusExceptions.count() == 0 )
 	{
 		// I have no disabled flag that is not one of the exceptions above.
-		if (m_drawable)
+		if (m_drawable && !tintComesFromServer())
 			m_drawable->clearTintStatus( TINT_STATUS_DISABLED );
 	}
 
@@ -3156,6 +3168,23 @@ void Object::setWeaponSetFlag(WeaponSetType wst)
 	}
 }
 
+#ifdef RTS_HAS_NETCODE
+//-------------------------------------------------------------------------------------------------
+void Object::setPresentationWeaponSet(const WeaponSetFlags& flags)
+{
+	m_curWeaponSetFlags = flags;
+	m_weaponSet.updateWeaponSet(this);
+}
+
+//-------------------------------------------------------------------------------------------------
+void Object::setPresentationDisabled(const DisabledMaskType& mask)
+{
+	m_disabledMask = mask;
+	for (Int i = 0; i < DISABLED_COUNT; ++i)
+		m_disabledTillFrame[i] = mask.test(i) ? FOREVER : NEVER; // the server ends it
+}
+#endif
+
 //-------------------------------------------------------------------------------------------------
 void Object::clearWeaponSetFlag(WeaponSetType wst)
 {
@@ -3234,6 +3263,23 @@ void Object::onVeterancyLevelChanged( VeterancyLevel oldLevel, VeterancyLevel ne
 			break;
 	}
 
+#ifdef RTS_HAS_NETCODE
+	// TheSuperHackers @bugfix QA 2026-12-29 The server has no viewer of its own: everybody gets the promotion of a unit in sight,
+	// only its side that of a hidden one.
+	if (Net::NetEventBus::isEnabled())
+	{
+		if (!provideFeedback || newLevel <= oldLevel || isKindOf(KINDOF_IGNORED_IN_GUI))
+			return;
+		const Object* outer = getOuterObject();
+		const Bool hidden = !outer->isKindOf(KINDOF_DISGUISER) && outer->testStatus(OBJECT_STATUS_STEALTHED) && !outer->testStatus(OBJECT_STATUS_DETECTED);
+		if (hidden && getControllingPlayer())
+			Net::NetEventBus::pushAudienceOverride(Net::NetEventAudience::ALLIES, getControllingPlayer()->getPlayerIndex());
+		createVeterancyLevelFX(oldLevel, newLevel);
+		if (hidden && getControllingPlayer())
+			Net::NetEventBus::popAudienceOverride();
+		return;
+	}
+#endif
 	Bool doAnimation = provideFeedback &&
 		newLevel > oldLevel &&
 		!isKindOf(KINDOF_IGNORED_IN_GUI) &&
@@ -4614,11 +4660,8 @@ Bool Object::affectedByUpgrade( const UpgradeTemplate *upgradeT ) const
 	UpgradeMaskType maskToCheck = playerMask;
 	maskToCheck.set( objectMask );
 #ifdef RTS_HAS_NETCODE
-	// TheSuperHackers @bugfix QA 2026-12-20 Netcode client proxies never execute upgrade modules, so m_upgradeExecuted stays
-	// false. A module that already fires on the current masks has run on the server: only count the new upgrade
-	// if it is what triggers the module (drone buttons stayed lit for a group after buying).
+	// TheSuperHackers @bugfix QA 2026-12-29 Netcode client proxies never execute upgrade modules; the server tells which have run.
 	const Bool netMirror = TheGlobalData->m_connectAddr.isNotEmpty();
-	const UpgradeMaskType maskWithoutNew = maskToCheck;
 #endif
 	maskToCheck.set( upgradeT->getUpgradeMask() );
 
@@ -4634,7 +4677,7 @@ Bool Object::affectedByUpgrade( const UpgradeTemplate *upgradeT ) const
 		if( upgrade->wouldUpgrade( maskToCheck ) )
 		{
 #ifdef RTS_HAS_NETCODE
-			if( netMirror && maskWithoutNew.any() && upgrade->wouldUpgrade( maskWithoutNew ) )
+			if( netMirror && upgrade->isExecutedOnServer() )
 				continue;
 #endif
 			// if any of my many upgrade modules would execute in response to this flag, say yes.

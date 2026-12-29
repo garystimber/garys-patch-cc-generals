@@ -3,7 +3,7 @@
 > **Rule:** every AI or human working on this repo reads this file first and updates it at the end of every step
 > (a step = anything committed). Commit this file together with the code it describes. See `AGENTS.md`.
 
-Last updated: 2026-12-28 by Claude (animations, laser beams, sounds and particles compared with the original for every unit and building, then wreckage, parachutes, ropes, tints and model parts, Protocol v17, see "Client against original"; before that: sonic waves hit lower ground, firing animations no longer dropped, audit of all Contra X units, see "Unit audit"; before that: replay saving, see "Replays"; before that: 64-bit server works, CPU work, see "64-bit, portability and CPU work"; before that: personal data removed for public release; weapon fire visuals for all units, Protocol v16; end of match: victory/defeat/elimination, Protocol v15; Contra X desktop QA: PASS + HIGH no end-of-match handling, MEDIUM Contra tick spikes; v14 friend ZIP + Debian bundle at 00e057b, 2-PC RDP pause PASS; pause rejoin fix, auto-resume + C1/anims/promotions verified, v14 friend ZIP; C1 client crash fixed + Dota-style match pause, Protocol v14; see "C1 fix + Dota-style match pause"). Previous: 2026-12-16 by Antigravity (real desktop GPU QA Run 3: **16/16 PASS, 0 SKIP, 0 FAIL** on `a545b94` exe / `39c7339` script; see below). Previous: 2026-12-16 by Claude (QA, `2bb50f0`). Branch: `netcode/main`.
+Last updated: 2026-12-29 by Claude (turrets of China tanks, buttons, reload, passengers and disabled states of every unit on the client as in the original, Protocol v18, unit inventory tool, see "Fourth pass"; whole matches watched and played, see "Fifth pass"; before that: animations, laser beams, sounds and particles compared with the original for every unit and building, then wreckage, parachutes, ropes, tints and model parts, Protocol v17, see "Client against original"; before that: sonic waves hit lower ground, firing animations no longer dropped, audit of all Contra X units, see "Unit audit"; before that: replay saving, see "Replays"; before that: 64-bit server works, CPU work, see "64-bit, portability and CPU work"; before that: personal data removed for public release; weapon fire visuals for all units, Protocol v16; end of match: victory/defeat/elimination, Protocol v15; Contra X desktop QA: PASS + HIGH no end-of-match handling, MEDIUM Contra tick spikes; v14 friend ZIP + Debian bundle at 00e057b, 2-PC RDP pause PASS; pause rejoin fix, auto-resume + C1/anims/promotions verified, v14 friend ZIP; C1 client crash fixed + Dota-style match pause, Protocol v14; see "C1 fix + Dota-style match pause"). Previous: 2026-12-16 by Antigravity (real desktop GPU QA Run 3: **16/16 PASS, 0 SKIP, 0 FAIL** on `a545b94` exe / `39c7339` script; see below). Previous: 2026-12-16 by Claude (QA, `2bb50f0`). Branch: `netcode/main`.
 
 **Roles from 2026-12-14:** CTO (Claude) = specs, review, acceptance. CTO2 (ChatGPT) = completed WO-4 mod hash & tunnel guard (`4d7308f`). Antigravity = takeover for Protocol v13 (Rally Points, all Contra X / Vanilla General's abilities & vision replication, Debian `amd64` Docker Compose headless server + GUI VDS control). Work queue: `docs/CTO2_WORK_ORDERS.md`.
 
@@ -636,6 +636,80 @@ Checked, no fault found:
 Regression: Contra buildings 1206/1206, units 321/321 on repeat of all flagged ones, attacks 761 and 764 of 774, without Contra 1143/1143
 and 626/626, protocol tests pass. Release builds, 32 and 64 bit, 11000 ticks with 120 ms lag and a rejoin: 0 hash mismatches, replays clean
 (without the mod they fail, as they must).
+
+### Fourth pass: unit logic on the client, turrets of China tanks (Protocol v18, needs the same version on server and clients)
+Reported: turrets bought for China tanks (Overlord, Emperor, Shaitan, Nuke Overlord, Helix) do not behave as in the original. The server
+always did it right; the client never learned what a purchase had changed. A client runs no game logic, so it kept the first buttons.
+
+Found and fixed (new snapshot group `NetControl`, `ControlState.cpp`; most of it goes to the owner only):
+- **After buying a turret** the tank still offered the other turrets, and the bunker's exit and evacuate buttons did not appear (67 of 69
+  China tank purchases differed on the client). Same for mines, drones, armor, capture tools: 552 of 745 unit and upgrade pairs.
+- **A tank with a bunker** had one place on the client: no exit buttons for the soldiers, wrong "may enter" cursor. A full transport,
+  garrison or tunnel still showed the enter cursor.
+- **Disabled state** (EMP, hacked, subdued, unmanned) never reached the client: no lightning icon, green health bar, units kept
+  animating, buttons on vehicles without a driver.
+- **Reload clocks and ammunition pips**, range and reload bonuses, weapon set, current weapon.
+- **Busy buttons:** dozer building, battle plan, overcharge, hacking, ability in use, remote charges without a charge.
+- **Movement type** of units that climb or change it (Burton, spiders, combat bikes).
+
+**Tool:** `scripts/inventory/unit-inventory.ps1` (QA build). Takes the unit and purchase lists from the game itself, runs the same orders on
+our server and client and on the original single-player path (a replay window that takes over player 2, test command `logic.play`), and writes one
+line per unit: `docs/CONTRA_LOGIC_INVENTORY.md`. About 6 minutes for everything; works with any mod or none.
+
+**Results** (final build, client window against the original)
+
+| Check | Contra X | Without a mod |
+|---|---|---|
+| State, buttons, weapons of every unit and building | 1196 of 1199 | 553 of 557 |
+| Purchases (every unit with every upgrade button) | 782 of 782 | 289 of 289 |
+| Animation states: move, damage, death, build, sell | 3562 of 3562 | 1743 of 1743 |
+| Attack states | 764 of 771 | 303 of 308 |
+
+- The three state rows and the attack rows are moments (a gun just firing or switching), different ones in every run.
+- Real button clicks in both games, 20 of 20 with the same panel before the click: single and group purchase, second turret refused, cancel with
+  refund, loading and evacuating bunkers and a Humvee, one soldier out, battle plan, overcharge. EMP on and off as in the original.
+- Protocol tests pass. Release builds, 32 and 64 bit, 11000 ticks with 120 ms lag and a rejoin: 0 hash mismatches, replays clean (without
+  the mod they fail, as they must). Traffic of the quiet soak unchanged (0.42 KB/s); in big battles not compared with v0.1.19.
+- Not tested: a real match between two PCs on this version.
+
+### Fifth pass: whole matches watched and played (Claude, 2026-12-29, Protocol v18)
+Bots against bots with a watching client, and a scripted player pressing real buttons against a hard bot, Contra X. Pictures of the same
+spots and frames in our client and in the original (the recorded match played back by the same engine), state of every object compared
+every 150 frames (`match.log`).
+
+Found and fixed:
+- **Spectators:** the map stayed frozen or empty when no player was connected; no explosions and scorch marks; destroyed buildings stayed
+  as ghosts with "Building: 0%".
+- **Other players' units:** turrets, flags, riders and parachutists on enemy and allied units were not shown; neither were the toxin, acid
+  and radiation fields, mine circles and other ground marks of other players.
+- **Soldiers in buildings and bunkers:** no gun and muzzle flash in the windows; shots of enemies from inside were invisible.
+- **Small pictures over units:** promotion chevron, picked up crate, healed; the red morale icon on units of other players.
+- **Building being captured** flashed in the colour of the viewer; now in the colour of the capturer, as in the original. The flash of a
+  picked up crate and of granted stealth is shown too.
+- **Wrench or cross of repaired units** disappeared while fire took more health than the repair gave.
+- **Defences built without power** turned black when they came into sight. The original darkens only those that lose it.
+- **Objects made twice** by the client (ground circle of ECM towers, repair drones of the Sparrowhawk); a loose rank star next to units
+  with hidden parts.
+- **Intro text of the map** (typed in the lower left corner) was never shown: the script runs in frame 0, before events were recorded.
+  Texts are now also kept while the client loads.
+
+Not bugs: cracks around rubble differ (every PC picks one of four ground marks at random, as in the original); the score screen lists
+the spectator (so does the original). A replay does not know what test commands did (`ws.money`): it ends with a CRC mismatch. Red squares
+around buildings in a replay are marks of refused build orders, which only the placing player clears.
+
+Not covered: countdowns of map scripts (`addNamedTimer`), cinematic text and camera moves of scripts are not sent to the clients.
+Skirmish maps do not need them, mission maps would.
+
+**Results:** 16 matches in all, 3 of them on the final build, no crash. Own and visible objects missing on the client: none.
+Two scripted player matches of 10000 frames: 385 to 466 orders, 0 rejected, 331 hash checks without a mismatch, replays in sync. Protocol tests
+pass. 11000 ticks with 120 ms lag and a rejoin, 32 and 64 bit: 0 mismatches, longest tick 17 ms. Seen in our window only by state, not by
+eye: picked up crate, stealth granted. Not tested: a real match between two PCs on this version.
+
+### Launcher: settings survive any kind of update (2026-12-29)
+Nickname, game folder, last server, resolution, window mode, languages and zoom are saved in the patch folder and in
+`%LOCALAPPDATA%\ZeroHourCoop\launcher.json`; the newest file wins. A new ZIP unpacked anywhere finds them. The first start of this version
+also looks into older versions unpacked next to it. Tested: 12 cases (deleted, damaged and read-only files among them) and the real
+updater of v0.1.12 updating to the new launcher.
 
 ## Unit audit: aiming down, firing animations (Claude, 2026-12-28)
 Reported: sound tanks and their base defence never hit lower targets; infantry "stops and lags" in fights.

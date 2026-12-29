@@ -56,6 +56,7 @@ namespace ZeroHourCoopLauncher
                     return 0;
                 }
 
+                win.KeepSettings();
                 app.Run(win);
                 return 0;
             }

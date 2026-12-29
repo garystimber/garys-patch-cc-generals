@@ -30,6 +30,9 @@
 #include <string>
 #include <vector>
 
+class CommandButton;
+class Object;
+
 namespace Net
 {
 
@@ -85,6 +88,8 @@ public:
 	void recordEva(uint32_t frame, const char* name);
 	void recordText(uint32_t frame, const char* text);
 	void recordServerCmd(uint32_t frame, int player, uint16_t msgType, uint32_t seq, bool accepted, const char* code, const char* reason);
+	static int buttonState(const ::CommandButton* b, ::Object* o); // ControlBar lets only this class ask
+	static inline bool s_playing = false; // logic.play: the commands of a replay window are not thrown away
 
 private:
 	struct Impl;

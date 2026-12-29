@@ -137,6 +137,9 @@ public:
 	virtual void onSelling() = 0;///< Container is being sold.  Most people respond by kicking everyone out, but not all.
 
 	virtual Int getContainMax() const = 0; ///< The max needs to be virtual, but only two inheritors care.  -1 means "I don't care".
+#ifdef RTS_HAS_NETCODE
+	virtual Bool isOverlordContain() const { return FALSE; } ///< Passes its passengers on to the bunker it carries
+#endif
 
 	virtual ExitInterface* getContainExitInterface() = 0;
 

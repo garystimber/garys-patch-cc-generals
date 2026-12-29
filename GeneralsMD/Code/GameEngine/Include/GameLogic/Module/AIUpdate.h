@@ -428,6 +428,15 @@ public:
 	const Locomotor *getCurLocomotor() const {return m_curLocomotor;}
 	Locomotor *getCurLocomotor() { return m_curLocomotor; }
 	LocomotorSetType getCurLocomotorSetType() const { return m_curLocomotorSet; }
+#ifdef RTS_HAS_NETCODE
+	// Netcode client: the locomotor the server uses (the picture sways and the cursor checks the ground by it).
+	void setPresentationLocomotor(LocomotorSetType set, UnsignedInt index)
+	{
+		if (set != m_curLocomotorSet && !chooseLocomotorSetExplicit(set)) return;
+		if (Locomotor* l = m_locomotorSet.getNth(index)) m_curLocomotor = l;
+		else if (!m_curLocomotor) m_curLocomotor = m_locomotorSet.getNth(0);
+	}
+#endif
 	Bool hasLocomotorForSurface(LocomotorSurfaceType surfaceType);
 
 	// turret stuff.

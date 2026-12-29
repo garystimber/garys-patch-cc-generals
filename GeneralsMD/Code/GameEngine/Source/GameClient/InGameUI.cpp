@@ -4632,10 +4632,9 @@ void InGameUI::militarySubtitle( const AsciiString& label, Int duration )
 {
 #ifdef RTS_HAS_NETCODE
 	// TheSuperHackers @feature S3B-01 Capture military subtitle text in dedicated mode.
-	if (Net::NetEventBus::isEnabled() && !label.isEmpty())
-	{
-		Net::NetEventBus::captureText(label.str(), Net::NetEventAudience::GLOBAL, 0);
-	}
+	// TheSuperHackers @bugfix QA 2026-12-29 With its duration, so that the client types it like the original instead of adding a message.
+	if (TheGlobalData->m_dedicated)
+		Net::NetEventBus::captureCaption(label.str(), duration);
 #endif
 	// make sure we don't already have a subtitle up there
 	removeMilitarySubtitle();
@@ -5870,6 +5869,15 @@ void InGameUI::addWorldAnimation( Anim2DTemplate *animTemplate,
 	// sanity
 	if( animTemplate == nullptr || pos == nullptr || durationInSeconds <= 0.0f )
 		return;
+
+#ifdef RTS_HAS_NETCODE
+	// TheSuperHackers @bugfix QA 2026-12-29 The dedicated server draws nothing: send the picture to the clients.
+	if (Net::NetEventBus::isEnabled())
+	{
+		Net::NetEventBus::captureWorldAnimation(animTemplate->getName().str(), pos, static_cast<uint32_t>(options), durationInSeconds, zRisePerSecond);
+		return;
+	}
+#endif
 
 	// allocate a new world animation data struct
 	// (huh huh, he said "wad")

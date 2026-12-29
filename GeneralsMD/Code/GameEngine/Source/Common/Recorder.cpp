@@ -44,6 +44,9 @@
 #include "GameNetwork/GameMessageParser.h"
 #include "GameNetwork/GameSpy/PeerDefs.h"
 #include "GameNetwork/networkutil.h"
+#if defined(RTS_HAS_NETCODE) && defined(RTS_TEST_API)
+#include "GameNetwork/Net/TestApi.h"
+#endif
 #include "GameLogic/GameLogic.h"
 #include "Common/RandomValue.h"
 #include "Common/CRCDebug.h"
@@ -1650,13 +1653,18 @@ RecorderClass::CullBadCommandsResult RecorderClass::cullBadCommands() {
 
 	if (m_doingAnalysis)
 		return result;
+#if defined(RTS_HAS_NETCODE) && defined(RTS_TEST_API)
+	const bool keep = Net::TestApi::s_playing;
+#else
+	const bool keep = false;
+#endif
 
 	GameMessage *msg = TheCommandList->getFirstMessage();
 	GameMessage *next = nullptr;
 
 	while (msg != nullptr) {
 		next = msg->next();
-		if (msg->getType() > GameMessage::MSG_BEGIN_NETWORK_MESSAGES && msg->getType() < GameMessage::MSG_END_NETWORK_MESSAGES)
+		if (!keep && msg->getType() > GameMessage::MSG_BEGIN_NETWORK_MESSAGES && msg->getType() < GameMessage::MSG_END_NETWORK_MESSAGES)
 		{
 			DEBUG_ASSERTCRASH(msg->getType() != GameMessage::MSG_LOGIC_CRC,
 				("Use MSG_LOGIC_CRC_PLAYBACK instead of MSG_LOGIC_CRC during replay playback"));

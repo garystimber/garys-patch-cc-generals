@@ -4433,6 +4433,22 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 	{
 		printf("[CRCParts] f=%u objects=%08X seed=%08X partition=%08X players=%08X ai=%08X count=%u\n", m_frame, objectsCRC, seed,
 			partitionCRC, playersCRC, theCRC, getObjectCount());
+		// What is behind the AI part: the pathfinder and every group of units that is alive.
+		XferCRC part;
+		part.open("part");
+		part.xferSnapshot(TheAI->pathfinder());
+		part.close();
+		printf("[CRCParts] f=%u pathfinder=%08X groups=", m_frame, part.getCRC());
+		for (UnsignedInt id = 0; id < 100000u; ++id)
+			if (AIGroup* group = TheAI->findGroup(id))
+			{
+				XferCRC one;
+				one.open("group");
+				one.xferSnapshot(group);
+				one.close();
+				printf("%u:%d:%08X ", id, group->getCount(), one.getCRC());
+			}
+		printf("\n");
 		fflush(stdout);
 	}
 #endif

@@ -50,6 +50,7 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/SupplyWarehouseDockUpdate.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
+#include "GameNetwork/Net/ControlState.h"
 #include "GameNetwork/Net/MotionSample.h"
 #include "GameNetwork/Net/PresentationTrack.h"
 #include "Common/SpecialPower.h"
@@ -1786,6 +1787,10 @@ void NetServerManager::extractSingleObject(const Object* obj, NetObjectState& s)
 			k.decal = static_cast<uint8_t>(decal + 1);
 		const ContainModuleInterface* inside = obj->getContainedBy() ? obj->getContainedBy()->getContain() : nullptr;
 		k.hidden = drawable->isHiddenByLogic() && (!inside || !inside->isEnclosingContainerFor(obj));
+		// Drawable::drawHealing shows the wrench or cross for three seconds, to damaged objects only.
+		const UnsignedInt* healed = body && body->getHealth() != body->getMaxHealth() ? body->getLastHealingTimestamp() : nullptr;
+		const UnsignedInt nowFrame = TheGameLogic->getFrame();
+		k.healing = healed && nowFrame > LOGICFRAMES_PER_SECOND * 3 && nowFrame - *healed <= LOGICFRAMES_PER_SECOND * 3;
 		const Real scale = drawable->getInstanceScale();
 		if (std::fabs(scale - obj->getTemplate()->getAssetScale()) > 0.002f)
 			k.scale = static_cast<uint16_t>(std::max(1L, std::min(65535L, std::lround(scale * 256.0f))));
@@ -1809,6 +1814,7 @@ void NetServerManager::extractSingleObject(const Object* obj, NetObjectState& s)
 	// Group 6: Owner player index (0..15)
 	const Player* owner = obj->getControllingPlayer();
 	s.ownerPlayerIndex = owner ? quantizeOwner(static_cast<int32_t>(owner->getPlayerIndex()), &clamped) : 0u;
+	readControlState(obj, owner && owner->getPlayerType() == PLAYER_HUMAN, s.control);
 
 	// Group 7: Veterancy (0..3)
 	s.veterancy = quantizeVeterancy(static_cast<int32_t>(obj->getVeterancyLevel()), &clamped);
@@ -1893,14 +1899,26 @@ void NetServerManager::buildClientView(
 		const int ownerIdx = owner ? static_cast<int>(owner->getPlayerIndex()) : -1;
 		const bool ownedByViewer = (ownerIdx >= 0 && ownerIdx < 32 && (viewerMask & (1u << ownerIdx)) != 0u);
 
-		// Rule 3: Contained enemy/neutral units are out of scope (must check before getShroudedStatus,
-		// because contained objects have null PartitionData and getShroudedStatus() returns CLEAR).
-		if (obj->getContainedBy() != nullptr && !ownedByViewer)
+		// TheSuperHackers @bugfix QA 2026-12-29 Of other players' passengers only those the original draws are in scope:
+		// Overlord, Helix and Wuldor turrets, soldiers on parachutes, riders and flags on open vehicles. They have no
+		// PartitionData (getShroudedStatus() would say CLEAR), so the outermost carrier decides what fog and stealth do.
+		const Object* top = obj;
+		bool enclosed = false;
+		while (const Object* carrier = top->getContainedBy())
+		{
+			const ContainModuleInterface* contain = carrier->getContain();
+			if (!contain || contain->isEnclosingContainerFor(top))
+				enclosed = true;
+			top = carrier;
+		}
+		// Someone shooting out of a building or vehicle shows by the gun in the window, tracers and muzzle flashes.
+		const auto shooting = [obj]() { return obj->testStatus(OBJECT_STATUS_IS_ATTACKING) || obj->getLastShotFiredFrame() + LOGICFRAMES_PER_SECOND / 2 > TheGameLogic->getFrame(); };
+		if (enclosed && !ownedByViewer && !slot.observeAll && !shooting())
 			continue;
 
-		// Never leak enemy/neutral inert or always-visible UI feedback/shroud-revealer helper objects
-		// (e.g. SpySatellitePing, RadarScan, ambient audio dummies) across fog of war.
-		if (!ownedByViewer && (obj->isKindOf(KINDOF_INERT) || obj->isKindOf(KINDOF_ALWAYS_VISIBLE)))
+		// Never leak always-visible helpers of other players (beacons) across fog of war. Inert objects are ordinary to
+		// the original: toxin and fuel fields, mine decals, tunnel holes, frenzy clouds show wherever the ground is visible.
+		if (!ownedByViewer && obj->isKindOf(KINDOF_ALWAYS_VISIBLE) && !obj->isKindOf(KINDOF_INERT))
 			continue;
 
 		// TheSuperHackers @feature QA 2026-12-21 The whole-map observer sees every object, like the original observer.
@@ -1912,7 +1930,7 @@ void NetServerManager::buildClientView(
 			bool anyClear = false;
 			for (int vi = 0; vi < viewerCount; ++vi)
 			{
-				const ObjectShroudStatus st = obj->getShroudedStatus(viewerIndices[vi]);
+				const ObjectShroudStatus st = top->getShroudedStatus(viewerIndices[vi]);
 				if (st == OBJECTSHROUD_CLEAR || st == OBJECTSHROUD_PARTIAL_CLEAR)
 				{
 					anyClear = true;
@@ -1927,10 +1945,9 @@ void NetServerManager::buildClientView(
 			if (anyClear)
 			{
 				// Stealth rule: hide enemy/neutral objects that are STEALTHED and not DETECTED.
-				const bool isStealthed = obj->testStatus(OBJECT_STATUS_STEALTHED);
-				const bool isDetected = obj->testStatus(OBJECT_STATUS_DETECTED);
+				const auto unseen = [](const Object* o) { return o->testStatus(OBJECT_STATUS_STEALTHED) && !o->testStatus(OBJECT_STATUS_DETECTED); };
 				const bool alliedTeam = (obj->getTeam() && selfPlayer->getRelationship(obj->getTeam()) == ALLIES);
-				if (!(isStealthed && !isDetected && !alliedTeam))
+				if (alliedTeam || (!unseen(obj) && !unseen(top)))
 				{
 					inScope = true;
 				}
@@ -1972,7 +1989,7 @@ void NetServerManager::buildClientView(
 				slot.snap.ghosts.erase(oid);
 				slot.snap.lastSeenStructures.erase(oid);
 			}
-			else if (obj->isKindOf(KINDOF_STRUCTURE))
+			else if (obj->isKindOf(KINDOF_STRUCTURE) && top == obj && !slot.observeAll) // the whole-map observer has no fog to remember through
 			{
 				GhostRecord& rec = slot.snap.lastSeenStructures[oid];
 				rec.state = st;
@@ -1989,7 +2006,7 @@ void NetServerManager::buildClientView(
 				slot.snap.ghosts.erase(oid);
 			}
 		}
-		else if (!ownedByViewer && (obj->isKindOf(KINDOF_STRUCTURE) || obj->isKindOf(KINDOF_IMMOBILE)))
+		else if (!ownedByViewer && top == obj && (obj->isKindOf(KINDOF_STRUCTURE) || obj->isKindOf(KINDOF_IMMOBILE)))
 		{
 			// Section 2: Fogged enemy/neutral structure keeps last-seen ghost; shrouded drops it.
 			// TheSuperHackers @bugfix QA 2026-12-21 Same rule as the original PartitionData::getShroudedStatus: FOGGED
@@ -2360,15 +2377,16 @@ void NetServerManager::filterAndSendEvents(
 		case NetEventAudience::GLOBAL:
 			allow = true;
 			break;
-		case NetEventAudience::OWNER:
-			allow = (static_cast<int>(cap.ev.player) == slot.playerIndex);
+		case NetEventAudience::OWNER: // the whole-map observer is nobody's side
+			allow = !slot.observeAll && (static_cast<int>(cap.ev.player) == slot.playerIndex);
 			break;
 		case NetEventAudience::ALLIES:
-			allow = (cap.ev.player < 32u && (viewerMask & (1u << cap.ev.player)) != 0u);
+			allow = slot.observeAll ? cap.ev.kind == NetEventKind::FX : (cap.ev.player < 32u && (viewerMask & (1u << cap.ev.player)) != 0u);
 			break;
 		case NetEventAudience::POSITIONAL:
 		{
-			if (cap.ev.hasObjectId && liveScopeIds.count(cap.ev.objectId) > 0u)
+			// The whole-map observer sees every place, whatever the fog of the seat it watches from.
+			if (slot.observeAll || (cap.ev.hasObjectId && liveScopeIds.count(cap.ev.objectId) > 0u))
 			{
 				allow = true;
 				break;
@@ -2575,7 +2593,9 @@ void NetServerManager::sendSnapshots(uint32_t serverFrame, bool onlyWithoutBasel
 {
 	if (!onlyWithoutBaseline)
 		sendObserverStats(serverFrame);
-	if (!m_matchStarted || connectedHumanCount() <= 0 || !TheGameLogic)
+	// Spectators keep watching when no player is connected (the last one dropped, or only bots play).
+	const bool anyoneListens = std::any_of(m_slots.begin(), m_slots.end(), [](const SlotStateInfo& s) { return (s.isHuman || s.spectator) && s.connected; });
+	if (!m_matchStarted || !anyoneListens || !TheGameLogic)
 		return;
 
 	// TheSuperHackers @feature S3B-01 Drain simulation events accumulated since last snapshot tick.
@@ -2639,6 +2659,8 @@ void NetServerManager::sendSnapshots(uint32_t serverFrame, bool onlyWithoutBasel
 			if (view.isGhost || view.ownerPlayerIndex != slot.playerIndex)
 			{
 				view.objectUpgrades.clear();
+				if (view.isGhost) view.control = NetControl();
+				else view.control.clearPrivate();
 				view.rally = {};
 				view.overridableActive = false;
 				if (view.isGhost || !TheSpecialPowerStore)

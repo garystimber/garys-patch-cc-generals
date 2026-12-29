@@ -92,6 +92,86 @@ struct PendingRecord
 	const NetObjectState* state = nullptr;
 };
 
+// v18: rarely used parts are behind one bit each.
+bool writeControl(BitWriter& w, const NetControl& c)
+{
+	if (c.locoSet > 15u || c.loco > 15u || c.curWeapon > 3u || c.commandSet.size() > MAX_CONTROL_NAME_BYTES || c.executed.size() > MAX_CONTROL_EXECUTED_BYTES)
+		return false;
+	auto optional = [&w](uint32_t v) { w.writeBit(v != 0u); if (v != 0u) w.writeVarUint(v); };
+	optional(c.disabled);
+	optional(c.weaponSet);
+	optional(c.locoSet | (c.loco << 4));
+	optional(c.weaponBonus);
+	const bool priv = !c.samePrivate(NetControl());
+	w.writeBit(priv);
+	if (!priv) return true;
+	w.writeBits(c.commandSet.size(), 7);
+	for (char ch : c.commandSet) w.writeBits(static_cast<uint8_t>(ch), 8);
+	w.writeBits(c.executed.size(), 5);
+	for (char ch : c.executed) w.writeBits(static_cast<uint8_t>(ch), 8);
+	w.writeBits(c.curWeapon, 2);
+	optional(c.armorSet);
+	optional(c.script);
+	optional(c.blocked);
+	optional(c.active);
+	for (const NetWeapon& g : c.weapons)
+	{
+		w.writeBit(g.sent);
+		if (!g.sent) continue;
+		if (g.status > 7u || g.startFrame > g.readyFrame) return false;
+		w.writeBits(g.status, 3);
+		w.writeBit(g.ammo == 0xFFFFu);
+		if (g.ammo != 0xFFFFu) w.writeVarUint(g.ammo);
+		optional(g.readyFrame);
+		if (g.readyFrame != 0u) w.writeVarUint(g.readyFrame - g.startFrame);
+	}
+	return true;
+}
+
+bool readControl(BitReader& r, NetControl& c)
+{
+	c = NetControl();
+	auto optional = [&r](uint32_t& v, uint32_t max) {
+		bool set = false;
+		v = 0u;
+		return r.readBit(set) && (!set || (r.readVarUint(v) && v != 0u && v <= max));
+	};
+	auto text = [&r](std::string& s, int lengthBits) {
+		uint64_t len = 0, ch = 0;
+		if (!r.readBits(lengthBits, len) || r.remainingBits() < len * 8u) return false;
+		s.reserve(static_cast<size_t>(len));
+		for (uint64_t i = 0; i < len; ++i) { if (!r.readBits(8, ch)) return false; s += static_cast<char>(ch); }
+		return true;
+	};
+	uint32_t disabled = 0, loco = 0, armor = 0, script = 0;
+	bool priv = false;
+	if (!optional(disabled, 0xFFFFu) || !optional(c.weaponSet, 0xFFFFFFFFu) || !optional(loco, 0xFFu) || !optional(c.weaponBonus, 0xFFFFFFFFu) || !r.readBit(priv)) return false;
+	c.disabled = static_cast<uint16_t>(disabled);
+	c.locoSet = static_cast<uint8_t>(loco & 15u);
+	c.loco = static_cast<uint8_t>(loco >> 4);
+	if (!priv) return true;
+	uint64_t cur = 0;
+	if (!text(c.commandSet, 7) || !text(c.executed, 5) || !r.readBits(2, cur) || !optional(armor, 0xFFu) || !optional(script, 0xFFu) ||
+		!optional(c.blocked, 0xFFFFFFFFu) || !optional(c.active, 0xFFFFFFFFu)) return false;
+	c.curWeapon = static_cast<uint8_t>(cur);
+	c.armorSet = static_cast<uint8_t>(armor);
+	c.script = static_cast<uint8_t>(script);
+	for (NetWeapon& g : c.weapons)
+	{
+		if (!r.readBit(g.sent)) return false;
+		if (!g.sent) continue;
+		uint64_t status = 0;
+		bool noClip = false;
+		uint32_t ammo = 0xFFFFu, length = 0;
+		if (!r.readBits(3, status) || !r.readBit(noClip) || (!noClip && (!r.readVarUint(ammo) || ammo >= 0xFFFFu)) || !optional(g.readyFrame, 0xFFFFFFFFu)) return false;
+		if (g.readyFrame != 0u && (!r.readVarUint(length) || length > g.readyFrame)) return false;
+		g.status = static_cast<uint8_t>(status);
+		g.ammo = static_cast<uint16_t>(ammo);
+		g.startFrame = g.readyFrame - length;
+	}
+	return true;
+}
+
 } // namespace
 
 // -------------------------------------------------------------------------------------------------
@@ -497,6 +577,7 @@ uint32_t diffObjectGroups(const NetObjectState& base, const NetObjectState& cur)
 {
 	uint32_t mask = 0;
 	if (!(base.look == cur.look)) mask |= GROUP_LOOK;
+	if (!(base.control == cur.control)) mask |= GROUP_CONTROL;
 	if (base.posX != cur.posX || base.posY != cur.posY || base.posZ != cur.posZ)
 		mask |= GROUP_POSITION;
 	if (base.orientation != cur.orientation)
@@ -554,12 +635,24 @@ uint32_t computeSnapshotStateHash(const std::vector<NetObjectState>& sortedObjec
 		fnvHashI32(h, obj.supplyBoxes);
 		fnvHashU64(h, obj.motion);
 		fnvHashU64(h, obj.artPose);
-		fnvHashU32(h, static_cast<uint32_t>(obj.look.tint | (obj.look.decal << 8) | (obj.look.hidden ? 1u << 15 : 0u) | (static_cast<uint32_t>(obj.look.scale) << 16)));
+		fnvHashU32(h, static_cast<uint32_t>(obj.look.tint | (obj.look.decal << 8) | (obj.look.healing ? 1u << 14 : 0u) | (obj.look.hidden ? 1u << 15 : 0u) | (static_cast<uint32_t>(obj.look.scale) << 16)));
 		for (int i = 0; i < 3; ++i) fnvHashI32(h, obj.look.move[i]);
 		for (int i = 0; i < 2; ++i) fnvHashI32(h, obj.look.tilt[i]);
 		for (int i = 0; i < 6; ++i) fnvHashU16(h, obj.look.clip[i]);
 		fnvHashU32(h, static_cast<uint32_t>(obj.look.parts.size()));
 		for (char ch : obj.look.parts) fnvHashU8(h, static_cast<uint8_t>(ch));
+		const NetControl& c = obj.control;
+		fnvHashU32(h, c.disabled | (static_cast<uint32_t>(c.locoSet) << 16) | (static_cast<uint32_t>(c.loco) << 24));
+		fnvHashU32(h, c.weaponSet);
+		fnvHashU32(h, static_cast<uint32_t>(c.commandSet.size() | (c.executed.size() << 8)));
+		for (char ch : c.commandSet) fnvHashU8(h, static_cast<uint8_t>(ch));
+		for (char ch : c.executed) fnvHashU8(h, static_cast<uint8_t>(ch));
+		fnvHashU32(h, c.armorSet | (static_cast<uint32_t>(c.script) << 8) | (static_cast<uint32_t>(c.curWeapon) << 16));
+		fnvHashU32(h, c.blocked); fnvHashU32(h, c.active); fnvHashU32(h, c.weaponBonus);
+		for (const NetWeapon& g : c.weapons) {
+			fnvHashU32(h, (g.sent ? 1u : 0u) | (static_cast<uint32_t>(g.status) << 1) | (static_cast<uint32_t>(g.ammo) << 8));
+			fnvHashU32(h, g.readyFrame); fnvHashU32(h, g.startFrame);
+		}
 		fnvHashU32(h,obj.rally.set ? 1u : 0u);
 		if (obj.rally.set) {
 			fnvHashI32(h,obj.rally.x); fnvHashI32(h,obj.rally.y); fnvHashI32(h,obj.rally.z);
@@ -631,7 +724,7 @@ bool encodeSnapshotPayload(
 			(cur.objectUpgrades.empty() ? 0 : GROUP_UPGRADES) | (cur.timers.empty() ? 0 : GROUP_TIMERS) |
 			(cur.rally.set ? GROUP_RALLY : 0) | (cur.supplyBoxes != -1 ? GROUP_SUPPLY : 0) |
 			((cur.shroudClearingRange != 0u || cur.visionSpied || cur.overridableActive) ? GROUP_VISION : 0) |
-			(cur.look == NetLook() ? 0 : GROUP_LOOK);
+			(cur.look == NetLook() ? 0 : GROUP_LOOK) | (cur.control == NetControl() ? 0 : GROUP_CONTROL);
 		rec.maxHealthChanged = true;
 		rec.state = &cur;
 		records.push_back(rec);
@@ -825,7 +918,7 @@ bool encodeSnapshotPayload(
 		if (rec.op == SnapshotOp::Create || (rec.op == SnapshotOp::Ghost && rec.ghostHasFullState))
 			w.writeU16(s.templateID);
 
-		w.writeBits(static_cast<uint64_t>(rec.groupMask), 17);
+		w.writeBits(static_cast<uint64_t>(rec.groupMask), 18);
 
 		if (rec.groupMask & GROUP_POSITION)
 		{
@@ -907,12 +1000,14 @@ bool encodeSnapshotPayload(
 			w.writeBit(s.visionSpied);
 			w.writeBit(s.overridableActive);
 		}
+		if ((rec.groupMask & GROUP_CONTROL) && !writeControl(w, s.control)) return false;
 		if (rec.groupMask & GROUP_LOOK) {
 			const NetLook& k = s.look;
 			if (k.tint > 31u || k.decal > 15u || k.parts.size() > MAX_LOOK_PARTS_BYTES) return false;
 			w.writeBits(k.tint, 5);
 			w.writeBits(k.decal, 4);
 			w.writeBit(k.hidden);
+			w.writeBit(k.healing);
 			w.writeBit(k.scale != 0u);
 			if (k.scale != 0u) w.writeBits(k.scale, 16);
 			w.writeBit(k.moved());
@@ -1121,7 +1216,7 @@ bool decodeAndApplySnapshotPayload(
 		}
 
 		uint64_t groupMask = 0;
-		if (!r.readBits(17, groupMask))
+		if (!r.readBits(18, groupMask))
 			return false;
 
 		if (groupMask & GROUP_POSITION)
@@ -1229,11 +1324,12 @@ bool decodeAndApplySnapshotPayload(
 				return false;
 			state.shroudClearingRange = static_cast<uint16_t>(range);
 		}
+		if ((groupMask & GROUP_CONTROL) && !readControl(r, state.control)) return false;
 		if (groupMask & GROUP_LOOK) {
 			NetLook k;
 			uint64_t tint = 0, decal = 0;
 			bool scaled = false, moved = false, clip = false;
-			if (!r.readBits(5, tint) || !r.readBits(4, decal) || !r.readBit(k.hidden) || !r.readBit(scaled)) return false;
+			if (!r.readBits(5, tint) || !r.readBits(4, decal) || !r.readBit(k.hidden) || !r.readBit(k.healing) || !r.readBit(scaled)) return false;
 			k.tint = static_cast<uint8_t>(tint);
 			k.decal = static_cast<uint8_t>(decal);
 			if (scaled) {

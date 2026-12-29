@@ -32,6 +32,7 @@ object counts from the Contra X Beta 2 Patch 1 INIs (all subfactions, incl. Boss
 | Ambush units fading in, smoke screen | 24 | yes | Rebel ambush |
 | Ropes of a helicopter combat drop | all | yes | Chinook drop, pictures side by side |
 | Firestorm; frenzy, poison, subdual and disabled tints; collapsing buildings | all | yes | staged scenes, pictures side by side (poison without Contra) |
+| Turrets, flags, riders and ground marks of other players; fire from garrison windows; promotion chevrons, morale icons | all | yes | whole bot matches, pictures and object states side by side |
 
 Not covered: WaveGuide / FlightDeck particles (≤5 objects each),
 initial-delay randomisation of EMP sparks, topple particles follow the object, not the toppling drawable.

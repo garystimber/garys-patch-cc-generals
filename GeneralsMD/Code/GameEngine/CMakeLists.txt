@@ -1190,6 +1190,8 @@ if(RTS_BUILD_OPTION_NETCODE)
         Source/GameNetwork/Net/NetServerManager.cpp
         Include/GameNetwork/Net/ClientSnapshotApplier.h
         Source/GameNetwork/Net/ClientSnapshotApplier.cpp
+        Include/GameNetwork/Net/ControlState.h
+        Source/GameNetwork/Net/ControlState.cpp
         Include/GameNetwork/Net/NetClient.h
         Source/GameNetwork/Net/NetClient.cpp
         Include/GameNetwork/Net/NetClientStub.h
