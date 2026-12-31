@@ -35,5 +35,6 @@ bool showControlState(Object* obj, const NetControl& c, const NetControl* old, b
 
 // Client: 0 = nothing to say, 1 = the object cannot do it now, 2 = switched on.
 int controlButtonState(const Object* obj, const NetControl& c, const CommandButton* button);
+bool controlParkingFull(const Object* obj, const NetControl& c);
 
 } // namespace Net

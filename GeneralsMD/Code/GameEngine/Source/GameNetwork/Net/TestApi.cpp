@@ -48,6 +48,7 @@
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/TerrainVisual.h"
 #include "GameClient/KeyDefs.h"
 #include "GameClient/Keyboard.h"
 #include "GameClient/Mouse.h"
@@ -2182,6 +2183,36 @@ struct TestApi::Impl
 				first = false;
 			}
 			os << "]";
+			enqueueReply(sock, buildReply(id, true, os.str()));
+			return;
+		}
+
+		// {id, template, x, y, half?, step?, angle?} asks for every point around x,y whether the dozer may build there: one LegalBuildCode
+		// digit per point. The preview of a client and the check of the server must give the same picture.
+		if (cmd == "logic.placeMap")
+		{
+			Object* dozer = TheGameLogic->findObjectByID(static_cast<ObjectID>(args.i32("id", 0)));
+			const ThingTemplate* t = TheThingFactory->findTemplate(AsciiString(args.str("template").c_str()), FALSE);
+			if (!dozer || !t || !TheBuildAssistant) { enqueueReply(sock, buildReply(id, false, "", "id or template missing")); return; }
+			const Real half = static_cast<Real>(args.num("half", 200.0)), step = std::max(5.0f, static_cast<Real>(args.num("step", 10.0)));
+			const Real angle = static_cast<Real>(args.num("angle", t->getPlacementViewAngle()));
+			std::ostringstream os;
+			os << "[";
+			for (Real dy = -half; dy <= half; dy += step)
+			{
+				os << (dy > -half ? ",\"" : "\"");
+				for (Real dx = -half; dx <= half; dx += step)
+				{
+					Coord3D at; at.x = static_cast<Real>(args.num("x", 0.0)) + dx; at.y = static_cast<Real>(args.num("y", 0.0)) + dy; at.z = 0.0f;
+					at.z = TheTerrainLogic->getGroundHeight(at.x, at.y);
+					os << static_cast<int>(TheBuildAssistant->isLocationLegalToBuild(&at, t, angle, BuildAssistant::USE_QUICK_PATHFIND | BuildAssistant::TERRAIN_RESTRICTIONS |
+						BuildAssistant::CLEAR_PATH | BuildAssistant::NO_OBJECT_OVERLAP | BuildAssistant::SHROUD_REVEALED | BuildAssistant::IGNORE_STEALTHED |
+						BuildAssistant::FAIL_STEALTHED_WITHOUT_FEEDBACK, dozer, nullptr));
+				}
+				os << "\"";
+			}
+			os << "]";
+			if (TheTerrainVisual) TheTerrainVisual->removeAllBibs();
 			enqueueReply(sock, buildReply(id, true, os.str()));
 			return;
 		}

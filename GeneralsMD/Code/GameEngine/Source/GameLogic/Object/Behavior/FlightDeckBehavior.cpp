@@ -51,6 +51,9 @@
 #include "GameLogic/Module/FlightDeckBehavior.h"
 #include "GameLogic/Module/JetAIUpdate.h"
 #include "GameLogic/Module/ProductionUpdate.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/ClientSnapshotApplier.h"
+#endif
 
 
 FlightDeckBehaviorModuleData::FlightDeckBehaviorModuleData()
@@ -432,6 +435,11 @@ Bool FlightDeckBehavior::shouldReserveDoorWhenQueued(const ThingTemplate* thing)
 // note: called from client, so MUST NOT modify self in any way, or desyncs will occur
 Bool FlightDeckBehavior::hasAvailableSpaceFor(const ThingTemplate* thing) const
 {
+#ifdef RTS_HAS_NETCODE
+	// TheSuperHackers @bugfix QA 2027-01-01 See ParkingPlaceBehavior::hasAvailableSpaceFor.
+	if (TheGlobalData->m_connectAddr.isNotEmpty())
+		return !Net::ClientSnapshotApplier::instance().parkingFull(getObject());
+#endif
 	if (!m_gotInfo)	// degenerate case, shouldn't happen, but just in case...
 		return false;
 

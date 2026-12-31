@@ -1032,6 +1032,8 @@ Bool ControlBar::dependsOnObjectLogic( const CommandButton *command )
 			return TRUE;
 		case GUI_COMMAND_STOP:
 			return BitIsSet( command->getOptions(), OPTION_ONE );
+		case GUI_COMMAND_UNIT_BUILD: // jets need a parking place
+			return command->getThingTemplate() && command->getThingTemplate()->isKindOf( KINDOF_AIRCRAFT ) && !command->getThingTemplate()->isKindOf( KINDOF_PRODUCED_AT_HELIPAD );
 		default:
 			return BitIsSet( command->getOptions(), MUST_BE_STOPPED );
 	}
@@ -1050,6 +1052,12 @@ ObjectLogicButton ControlBar::getObjectLogicButton( const CommandButton *command
 			DozerAIInterface *dozer = ai ? ai->getDozerAIInterface() : nullptr;
 			return dozer && dozer->isTaskPending( DOZER_TASK_BUILD ) ? OBJECT_LOGIC_BLOCKS : OBJECT_LOGIC_FREE;
 		}
+		case GUI_COMMAND_UNIT_BUILD:
+			for( BehaviorModule **m = obj->getBehaviorModules(); *m; ++m )
+				if( ParkingPlaceBehaviorInterface *pp = (*m)->getParkingPlaceBehaviorInterface() )
+					if( pp->shouldReserveDoorWhenQueued( command->getThingTemplate() ) && !pp->hasAvailableSpaceFor( command->getThingTemplate() ) )
+						return OBJECT_LOGIC_BLOCKS;
+			return OBJECT_LOGIC_FREE;
 		case GUI_COMMAND_EXECUTE_RAILED_TRANSPORT:
 		{
 			DockUpdateInterface *dock = obj->getDockUpdateInterface();

@@ -209,6 +209,19 @@ bool showControlState(Object* obj, const NetControl& c, const NetControl* old, b
 	return redraw;
 }
 
+// getObjectLogicButton only looks at buttons for jets, and all jets need the same places.
+bool controlParkingFull(const Object* obj, const NetControl& c)
+{
+	if (c.blocked == 0u) return false;
+	const CommandSet* set = TheControlBar->findCommandSet(obj->getCommandSetString());
+	for (int i = 0; set && i < MAX_COMMANDS_PER_SET; ++i)
+	{
+		const CommandButton* b = (c.blocked & (1u << i)) ? set->getCommandButton(i) : nullptr;
+		if (b && b->getCommandType() == GUI_COMMAND_UNIT_BUILD) return true;
+	}
+	return false;
+}
+
 int controlButtonState(const Object* obj, const NetControl& c, const CommandButton* button)
 {
 	if ((c.blocked | c.active) == 0u) return 0;

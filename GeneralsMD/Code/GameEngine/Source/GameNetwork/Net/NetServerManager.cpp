@@ -1123,6 +1123,7 @@ void NetServerManager::checkMatchOutcome(uint32_t serverFrame)
 		return;
 
 	// 1) Eliminations.
+	std::vector<SlotStateInfo*> eliminated;
 	for (SlotStateInfo& slot : m_slots)
 	{
 		if (slot.spectator || slot.playerIndex < 0 || slot.defeated)
@@ -1137,7 +1138,7 @@ void NetServerManager::checkMatchOutcome(uint32_t serverFrame)
 		if (slot.isHuman)
 		{
 			slot.outcome = MatchOutcome::Eliminated;
-			sendMatchResultTo(slot);
+			eliminated.push_back(&slot);
 		}
 	}
 
@@ -1167,7 +1168,11 @@ void NetServerManager::checkMatchOutcome(uint32_t serverFrame)
 		for (size_t j = i + 1; j < alive.size(); ++j)
 			if (!allied(*alive[i], *alive[j])) { oneAlliance = false; break; }
 	if (humanAlive && !oneAlliance)
+	{
+		for (SlotStateInfo* slot : eliminated)
+			sendMatchResultTo(*slot);
 		return;
+	}
 
 	m_matchEnded = true;
 	m_matchEndSec = getMonotonicSec();
@@ -1176,6 +1181,9 @@ void NetServerManager::checkMatchOutcome(uint32_t serverFrame)
 	m_matchWinners.clear();
 	for (const SlotStateInfo* s : alive)
 	{
+		// The match ends with the last human, so computer players of both sides may be left: allies of the losers have not won.
+		if (!humanAlive && std::any_of(m_slots.begin(), m_slots.end(), [&](const SlotStateInfo& h) { return h.isHuman && !h.spectator && h.playerIndex >= 0 && allied(h, *s); }))
+			continue;
 		if (!m_matchWinners.empty())
 			m_matchWinners += ", ";
 		m_matchWinners += slotDisplayName(*s);

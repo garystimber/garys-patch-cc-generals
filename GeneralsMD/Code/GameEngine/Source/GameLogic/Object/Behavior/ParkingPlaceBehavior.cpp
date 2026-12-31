@@ -44,6 +44,9 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/TerrainLogic.h"
 #include "Common/Team.h"
+#ifdef RTS_HAS_NETCODE
+#include "GameNetwork/Net/ClientSnapshotApplier.h"
+#endif
 
 
 
@@ -290,11 +293,13 @@ Bool ParkingPlaceBehavior::shouldReserveDoorWhenQueued(const ThingTemplate* thin
 // note: called from client, so MUST NOT modify self in any way, or desyncs will occur
 Bool ParkingPlaceBehavior::hasAvailableSpaceFor(const ThingTemplate* thing) const
 {
-	// TheSuperHackers @bugfix QA 2026-12-19 A net client's airfield is a proxy whose update never runs, so its
-	// parking spaces are never built and it looked full from the start (jet buttons disabled). The client cannot
-	// see real occupancy anyway; the server checks parking again (canQueueCreateUnit) before it queues the jet.
+#ifdef RTS_HAS_NETCODE
+	// TheSuperHackers @bugfix QA 2027-01-01 A net client's airfield is a proxy whose update never runs, so its parking
+	// spaces are never built. The server tells with the jet buttons whether a place is left; until now the client
+	// took every airfield for free and a full one still offered jets.
 	if (TheGlobalData && TheGlobalData->m_connectAddr.isNotEmpty())
-		return true;
+		return thing->isKindOf(KINDOF_PRODUCED_AT_HELIPAD) || !Net::ClientSnapshotApplier::instance().parkingFull(getObject());
+#endif
 
 	if (!m_gotInfo)	// degenerate case, shouldn't happen, but just in case...
 		return false;

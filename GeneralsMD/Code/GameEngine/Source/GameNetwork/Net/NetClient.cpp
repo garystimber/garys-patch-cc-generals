@@ -538,7 +538,9 @@ void NetClient::poll()
 						std::fflush(stdout);
 					}
 				}
-				else if (fv.type == WireMsgType::ObserverScores || fv.type == WireMsgType::ObserverEcon)
+				// TheSuperHackers @bugfix QA 2027-01-01 CommandReject has the same number as ObserverScores and only differs by its lane.
+				// It was taken for scores, so players never saw why the server had refused a building site.
+				else if ((fv.type == WireMsgType::ObserverScores && m->m_idxLane == LANE_CONTROL) || fv.type == WireMsgType::ObserverEcon)
 				{
 					MatchScores os;
 					if (parseMatchScores(fv.payload, fv.length, os, err))

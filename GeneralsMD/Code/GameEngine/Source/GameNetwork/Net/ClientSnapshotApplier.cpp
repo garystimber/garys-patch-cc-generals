@@ -50,6 +50,8 @@
 #include "GameClient/Shell.h"
 #include "Common/GlobalData.h"
 #include "Common/FramePacer.h"
+#include "GameLogic/AI.h"
+#include "GameLogic/AIPathfind.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/BodyModule.h"
@@ -129,6 +131,12 @@ int ClientSnapshotApplier::buttonState(const Object* obj, const CommandButton* b
 {
 	const auto it = obj ? m_proxies.find(static_cast<uint32_t>(obj->getID())) : m_proxies.end();
 	return it == m_proxies.end() || !it->second.hasControl ? 0 : controlButtonState(obj, it->second.control, button);
+}
+
+bool ClientSnapshotApplier::parkingFull(const Object* obj) const
+{
+	const auto it = obj ? m_proxies.find(static_cast<uint32_t>(obj->getID())) : m_proxies.end();
+	return it != m_proxies.end() && it->second.hasControl && controlParkingFull(obj, it->second.control);
 }
 
 bool ClientSnapshotApplier::isDisplayContained(const Object* obj) const
@@ -516,7 +524,7 @@ void ClientSnapshotApplier::applyObjectState(Object* obj, ProxyRecord& rec, cons
 			rec.look = state.look;
 			// On screen with the model state of the same tick (a missile leaves the launcher when the shot is seen).
 			// Shells hide after the hit: never before the picture has reached it, even when both arrive in the same frame.
-			if (isNew || state.isGhost || state.containedBy != 0u || (!rec.hasDisplayedSample && !rec.flies) || rec.looks.size() > 64u)
+			if (isNew || state.isGhost || isContained || (!rec.hasDisplayedSample && !rec.flies) || rec.looks.size() > 64u)
 			{
 				rec.looks.clear();
 				showLook(obj, draw, rec, state.look);
@@ -1141,6 +1149,7 @@ void ClientSnapshotApplier::applyIfNeeded(NetClient& client)
 	applyObjects(client.worldObjects(),client.appliedFrame(),client.realPlayerIndex());
 	// Flush destroyed proxies immediately so high-FPS render frames never draw/query onDelete()'d modules.
 	TheGameLogic->processDestroyList();
+	TheAI->pathfinder()->processPathfindQueue(); // no units wait for a path here, only new or lost buildings change the zones
 	applyPlayerState(client, client.playerState());
 
 	if (!m_cameraPositioned)
@@ -1258,6 +1267,7 @@ void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs
 	m_applyTick = tick;
 	seenIds.reserve(objs.size() * 2u + 16u);
 	bool ownedUiDirty = false;
+	std::vector<Object*> newBuildings;
 
 	for (const NetObjectState& state : objs)
 	{
@@ -1309,6 +1319,10 @@ void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs
 			m_proxies[state.objectID] = rec;
 			if (!state.isGhost && state.ownerPlayerIndex == viewer)
 				ownedUiDirty = true;
+			// TheSuperHackers @bugfix QA 2027-01-01 Buildings block the ground around them. Without them the placement preview was
+			// green in narrow gaps between buildings, which the server then refused. Added below in the order they were built.
+			if (obj->isKindOf(KINDOF_STRUCTURE))
+				newBuildings.push_back(obj);
 		}
 		else
 		{
@@ -1340,7 +1354,7 @@ void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs
 			}
 			else
 			{
-				if (!rec.isGhost && !rec.hiddenByContainer && state.containedBy != 0u)
+				if (!rec.isGhost && !rec.hiddenByContainer && rec.containedBy == 0u && state.containedBy != 0u)
 					m_recentOrigins.remember(state.objectID, tick, rec.track);
 				rec.isGhost = false;
 				applyObjectState(obj, rec, state, false, viewer);
@@ -1371,7 +1385,9 @@ void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs
 			if (exit->mirrorRally(visible ? &p : nullptr) && TheControlBar && obj->getDrawable() && obj->getDrawable()->isSelected())
 				TheControlBar->markUIDirty();
 		}
-		if (!state.isGhost && !state.containedBy)
+		// TheSuperHackers @bugfix QA 2027-01-01 Riders that stay in sight (add-on armor and turrets of tanks, soldiers and crates on
+		// parachutes) need their model state and smooth turret too: the second turret of the ECM tank never got its firing state.
+		if (!state.isGhost && !m_proxies.at(state.objectID).hiddenByContainer)
 		{
 			float pitch, roll;
 			state.look.angles(pitch, roll);
@@ -1390,6 +1406,10 @@ void ClientSnapshotApplier::applyObjects(const std::vector<NetObjectState>& objs
 	}
 
 	if (onlyFlights) return;
+
+	std::sort(newBuildings.begin(), newBuildings.end(), [](const Object* a, const Object* b) { return a->getID() < b->getID(); });
+	for (Object* building : newBuildings)
+		if (!building->isDestroyed()) TheAI->pathfinder()->addObjectToPathfindMap(building);
 
 	// Remove proxies that are no longer in the snapshot (no death FX/OCL side effects).
 	for (auto it = m_proxies.begin(); it != m_proxies.end(); )

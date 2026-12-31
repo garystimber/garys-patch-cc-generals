@@ -52,6 +52,8 @@ public:
 	bool passengerCount(const Object* container, int& count, int& slots) const;
 	// See controlButtonState. 0 for non-proxies.
 	int buttonState(const Object* obj, const CommandButton* button) const;
+	// Own airfield: the server has no parking place left for another jet.
+	bool parkingFull(const Object* obj) const;
 	bool isDisplayContained(const Object* obj) const;
 	Object* displayContainerOf(const Object* obj) const;
 	// TheSuperHackers @bugfix QA 2026-12-20 Client proxies are never really contained: the riding add-on (portable structure)

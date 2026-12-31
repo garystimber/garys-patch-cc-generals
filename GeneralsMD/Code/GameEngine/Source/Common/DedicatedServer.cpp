@@ -58,6 +58,59 @@ extern bool g_testSupplyDepletion;
 namespace
 {
 
+#ifdef RTS_TEST_API
+// QA: ZH_QA_ORDERS=file gives the orders of a recorded match (scripts/inventory/replay-orders.pl) to the live server at the same frames.
+void playRecordedOrders()
+{
+	static FILE* file = getenv("ZH_QA_ORDERS") ? fopen(getenv("ZH_QA_ORDERS"), "r") : nullptr;
+	static char line[4096];
+	static unsigned frame = 0;
+	static bool pending = false;
+	while (file)
+	{
+		if (!pending)
+		{
+			if (!fgets(line, sizeof(line), file)) { fclose(file); file = nullptr; return; }
+			frame = strtoul(line, nullptr, 10);
+			pending = true;
+		}
+		if (frame > TheGameLogic->getFrame()) return;
+		pending = false;
+		strtok(line, " \r\n");
+		const int type = atoi(strtok(nullptr, " \r\n")), player = atoi(strtok(nullptr, " \r\n"));
+		if (type == GameMessage::MSG_LOGIC_CRC) continue;
+		GameMessage* msg = newInstance(GameMessage)(static_cast<GameMessage::Type>(type));
+		msg->friend_setPlayerIndex(player);
+		int parts = 0;
+		while (const char* arg = strtok(nullptr, " \r\n"))
+		{
+			Coord3D at;
+			ICoord2D px;
+			IRegion2D area;
+			switch (arg[0])
+			{
+				case 'i': msg->appendIntegerArgument(static_cast<Int>(strtoul(arg + 1, nullptr, 10))); break;
+				case 'r': msg->appendRealArgument(static_cast<Real>(atof(arg + 1))); break;
+				case 'b': msg->appendBooleanArgument(arg[1] != '0'); break;
+				case 'o': msg->appendObjectIDArgument(static_cast<ObjectID>(strtoul(arg + 1, nullptr, 10))); break;
+				case 'd': msg->appendDrawableIDArgument(static_cast<DrawableID>(strtoul(arg + 1, nullptr, 10))); break;
+				case 't': msg->appendTeamIDArgument(strtoul(arg + 1, nullptr, 10)); break;
+				case 'l': sscanf(arg + 1, "%f,%f,%f", &at.x, &at.y, &at.z); msg->appendLocationArgument(at); break;
+				case 'p': sscanf(arg + 1, "%d,%d", &px.x, &px.y); msg->appendPixelArgument(px); break;
+				case 'g': sscanf(arg + 1, "%d,%d,%d,%d", &area.lo.x, &area.lo.y, &area.hi.x, &area.hi.y); msg->appendPixelRegionArgument(area); break;
+				case 's': msg->appendTimestampArgument(strtoul(arg + 1, nullptr, 10)); break;
+				case 'w': msg->appendWideCharArgument(static_cast<WideChar>(atoi(arg + 1))); break;
+			}
+			++parts;
+		}
+		// The recorder keeps only the mark of a checked building order (NetServerManager::dispatchValidatedCmd).
+		if (type == GameMessage::MSG_DOZER_CONSTRUCT && parts == 4) msg->setPlacementSequence(1);
+		TheCommandList->appendMessage(msg);
+	}
+}
+#endif
+
+
 // TheSuperHackers @feature S4-01 Parsed player slot spec supporting kind:faction[@team].
 struct ParsedPlayerSpec
 {
@@ -813,7 +866,20 @@ int DedicatedServer::run()
 		}
 #endif
 
-		if (!fastMode)
+#ifdef RTS_TEST_API
+		// QA: ZH_QA_FASTTO=frame runs at full speed up to this frame, to watch a late part of a recorded match.
+		static const UnsignedInt fastTo = getenv("ZH_QA_FASTTO") ? strtoul(getenv("ZH_QA_FASTTO"), nullptr, 10) : 0u;
+		const Bool fastNow = fastMode || TheGameLogic->getFrame() < fastTo;
+		if (fastNow)
+		{
+			LARGE_INTEGER fastLi;
+			QueryPerformanceCounter(&fastLi);
+			nextTickTargetQpc = static_cast<double>(fastLi.QuadPart);
+		}
+#else
+		const Bool fastNow = fastMode;
+#endif
+		if (!fastNow)
 		{
 			LARGE_INTEGER nowLi;
 			QueryPerformanceCounter(&nowLi);
@@ -850,6 +916,7 @@ int DedicatedServer::run()
 #ifdef RTS_TEST_API
 		if (Net::TestApi::instance().isActive())
 			Net::TestApi::instance().pump(static_cast<uint32_t>(totalOverruns));
+		playRecordedOrders();
 #endif
 		// TheSuperHackers @feature QA 2026-12-16 Match pause: keep polling at the tick rate, but do not
 		// advance logic or send snapshots. The pacer target keeps moving so resume never "catches up".
@@ -863,7 +930,7 @@ int DedicatedServer::run()
 			static UnsignedInt s_pausedLoops = 0;
 			if ((++s_pausedLoops % 15u) == 0u && netServer.anyClientWithoutBaseline())
 				netServer.sendSnapshots(static_cast<uint32_t>(TheGameLogic->getFrame()), true);
-			if (!fastMode)
+			if (!fastNow)
 				nextTickTargetQpc += tickPeriodQpc;
 			else
 				Sleep(1);
@@ -920,7 +987,7 @@ int DedicatedServer::run()
 		}
 #endif
 
-		if (!fastMode)
+		if (!fastNow)
 		{
 			nextTickTargetQpc += tickPeriodQpc;
 			if (tickMs > tickPeriodMs)

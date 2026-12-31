@@ -90,6 +90,7 @@
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/CreateModule.h"
 #include "GameLogic/Module/DestroyModule.h"
@@ -3935,6 +3936,52 @@ void GameLogic::update()
 		DEBUG_LOG(("Appended %sCRC on frame %d: %8.8X", isPlayback ? "Playback " : "", m_frame, m_CRC));
 	}
 
+#ifdef RTS_TEST_API
+	// QA: ZH_WATCH_OBJECT=id prints one object on every frame.
+	static const UnsignedInt watched = getenv("ZH_WATCH_OBJECT") ? strtoul(getenv("ZH_WATCH_OBJECT"), nullptr, 10) : 0u;
+	if (Object* w = watched ? findObjectByID(static_cast<ObjectID>(watched)) : nullptr)
+	{
+		AIUpdateInterface* ai = w->getAI();
+		const PhysicsBehavior* ph = w->getPhysics();
+		const Coord3D* goal = ai ? ai->getGoalPosition() : nullptr;
+		printf("[Watch] f=%u at=%.5f,%.5f,%.5f angle=%.6f v=%.5f,%.5f,%.5f state=%d goal=%.3f,%.3f goalObject=%u\n", m_frame, w->getPosition()->x, w->getPosition()->y, w->getPosition()->z,
+			w->getOrientation(), ph ? ph->getVelocity()->x : 0, ph ? ph->getVelocity()->y : 0, ph ? ph->getVelocity()->z : 0, ai ? int(ai->getCurrentStateID()) : -1,
+			goal ? goal->x : 0, goal ? goal->y : 0, ai && ai->getGoalObject() ? unsigned(ai->getGoalObject()->getID()) : 0u);
+		if (Path* path = ai ? ai->getPath() : nullptr)
+		{
+			printf("[WatchPath] speed=%.4f", ai->getCurLocomotorSpeed());
+			for (PathNode* node = path->getFirstNode(); node; node = node->getNext())
+				printf(" %.4f,%.4f", node->getPosition()->x, node->getPosition()->y);
+			printf("\n");
+		}
+	}
+#endif
+
+#ifdef RTS_TEST_API
+	// QA: ZH_OBJ_LOG=from-to writes every object on every frame of the range (the same code goes into the untouched engine).
+	{
+		static UnsignedInt logFrom = 1, logTo = 0;
+		static const bool logOn = getenv("ZH_OBJ_LOG") && sscanf(getenv("ZH_OBJ_LOG"), "%u-%u", &logFrom, &logTo) == 2;
+		if (logOn && m_frame >= logFrom && m_frame <= logTo)
+		{
+			printf("[Obj] f=%u seed=%08X\n", m_frame, GetGameLogicRandomSeedCRC());
+			for (Object* o = m_objList; o; o = o->getNextObject())
+			{
+				XferCRC one;
+				one.open("object");
+				one.xferSnapshot(o);
+				AIUpdateInterface* ai = o->getAIUpdateInterface();
+				printf("[Obj] f=%u id=%u %s p=%d crc=%08X at=%.4f,%.4f,%.4f a=%.5f hp=%.3f ai=%d\n", m_frame, unsigned(o->getID()), o->getTemplate()->getName().str(),
+					o->getControllingPlayer() ? o->getControllingPlayer()->getPlayerIndex() : -1, one.getCRC(), o->getPosition()->x, o->getPosition()->y, o->getPosition()->z,
+					o->getOrientation(), o->getBodyModule() ? o->getBodyModule()->getHealth() : 0.0f, ai ? int(ai->getCurrentStateID()) : -1);
+				one.close();
+			}
+			fflush(stdout);
+		}
+	}
+
+#endif
+
 	// collect stats
 	if(TheStatsCollector)
 	{
@@ -4350,9 +4397,29 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 
 	marker = "MARKER:Objects";
 	xferCRC->xferAsciiString(&marker);
+#ifdef RTS_TEST_API
+	// QA: ZH_CRC_OBJECTS=from-to/step prints the CRC, place and state of every object on these frames (use it with ZH_CRC_PARTS).
+	static UnsignedInt objectsFrom = 1, objectsTo = 0, objectsStep = 10;
+	static const bool readRange = getenv("ZH_CRC_OBJECTS") && sscanf(getenv("ZH_CRC_OBJECTS"), "%u-%u/%u", &objectsFrom, &objectsTo, &objectsStep) >= 2;
+	const bool printObjects = readRange && m_frame >= objectsFrom && m_frame <= objectsTo && (m_frame - objectsFrom) % max(objectsStep, 1u) == 0 && xferCRC->getXferMode() == XFER_CRC;
+#endif
 	for( obj = m_objList; obj; obj=obj->getNextObject() )
 	{
 		xferCRC->xferSnapshot( obj );
+#ifdef RTS_TEST_API
+		if (printObjects)
+		{
+			XferCRC one;
+			one.open("object");
+			one.xferSnapshot(obj);
+			const AIUpdateInterface* ai = obj->getAI();
+			printf("[CRCObject] f=%u id=%u %s player=%d crc=%08X at=%.4f,%.4f,%.4f angle=%.5f health=%.2f ai=%d status=%s\n", m_frame, unsigned(obj->getID()),
+				obj->getTemplate()->getName().str(), obj->getControllingPlayer() ? obj->getControllingPlayer()->getPlayerIndex() : -1, one.getCRC(),
+				obj->getPosition()->x, obj->getPosition()->y, obj->getPosition()->z, obj->getOrientation(),
+				obj->getBodyModule() ? obj->getBodyModule()->getHealth() : 0.0f, ai ? int(ai->getCurrentStateID()) : -1, ai && ai->isMoving() ? "moving" : "");
+			one.close();
+		}
+#endif
 	}
 #ifdef RTS_TEST_API
 	// QA: ZH_CRC_PARTS=1 prints the running CRC after every part, to find where a replay leaves the recorded match.

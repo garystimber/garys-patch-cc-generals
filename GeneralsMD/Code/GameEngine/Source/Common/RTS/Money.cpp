@@ -53,6 +53,45 @@
 #include "Common/Xfer.h"
 #include "GameLogic/GameLogic.h"
 
+#if defined(RTS_TEST_API) && defined(_WIN32)
+#include <windows.h>
+#include <map>
+#include <string>
+
+// QA: ZH_MONEY_LOG=file writes every payment with the code that asked for it: frame, player, +/-, amount, callers.
+static void logMoney(Int player, char sign, UnsignedInt amount)
+{
+	static FILE* file = getenv("ZH_MONEY_LOG") ? fopen(getenv("ZH_MONEY_LOG"), "w") : nullptr;
+	if (!file || !TheGameLogic) return;
+	typedef BOOL (WINAPI *Init)(HANDLE, PCSTR, BOOL);
+	typedef BOOL (WINAPI *Find)(HANDLE, DWORD64, PDWORD64, void*);
+	static HMODULE lib = LoadLibraryA("dbghelp.dll");
+	static Find find = reinterpret_cast<Find>(GetProcAddress(lib, "SymFromAddr"));
+	static BOOL ready = reinterpret_cast<Init>(GetProcAddress(lib, "SymInitialize"))(GetCurrentProcess(), nullptr, TRUE);
+	static std::map<void*, std::string> names;
+	void* from[5];
+	const USHORT count = CaptureStackBackTrace(2, 5, from, nullptr);
+	fprintf(file, "%u\t%d\t%c\t%u", TheGameLogic->getFrame(), player, sign, amount);
+	for (USHORT i = 0; i < count; ++i)
+	{
+		std::string& name = names[from[i]];
+		if (name.empty())
+		{
+			// SYMBOL_INFO; dbghelp.h does not go with the headers of the engine.
+			struct Symbol { ULONG size, type; ULONG64 reserved[2]; ULONG index, bytes; ULONG64 base; ULONG flags; ULONG64 value, address; ULONG reg, scope, tag, nameLen, maxNameLen; CHAR name[256]; } symbol = {};
+			symbol.size = 88;
+			symbol.maxNameLen = 255;
+			name = ready && find(GetCurrentProcess(), reinterpret_cast<DWORD64>(from[i]), nullptr, &symbol) ? symbol.name : "?";
+		}
+		fprintf(file, "\t%s", name.c_str());
+	}
+	fputc('\n', file);
+	fflush(file);
+}
+#else
+#define logMoney(player, sign, amount) ((void)0)
+#endif
+
 // ------------------------------------------------------------------------------------------------
 UnsignedInt Money::withdraw(UnsignedInt amountToWithdraw, Bool playSound)
 {
@@ -74,6 +113,7 @@ UnsignedInt Money::withdraw(UnsignedInt amountToWithdraw, Bool playSound)
 	}
 
 	m_money -= amountToWithdraw;
+	logMoney(m_playerIndex, '-', amountToWithdraw);
 
 	return amountToWithdraw;
 }
@@ -96,6 +136,7 @@ void Money::deposit(UnsignedInt amountToDeposit, Bool playSound, Bool trackIncom
 	}
 
 	m_money += amountToDeposit;
+	logMoney(m_playerIndex, '+', amountToDeposit);
 
 	if( amountToDeposit > 0 )
 	{

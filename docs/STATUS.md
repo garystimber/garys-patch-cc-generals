@@ -3,7 +3,7 @@
 > **Rule:** every AI or human working on this repo reads this file first and updates it at the end of every step
 > (a step = anything committed). Commit this file together with the code it describes. See `AGENTS.md`.
 
-Last updated: 2026-12-29 by Claude (turrets of China tanks, buttons, reload, passengers and disabled states of every unit on the client as in the original, Protocol v18, unit inventory tool, see "Fourth pass"; whole matches watched and played, see "Fifth pass"; before that: animations, laser beams, sounds and particles compared with the original for every unit and building, then wreckage, parachutes, ropes, tints and model parts, Protocol v17, see "Client against original"; before that: sonic waves hit lower ground, firing animations no longer dropped, audit of all Contra X units, see "Unit audit"; before that: replay saving, see "Replays"; before that: 64-bit server works, CPU work, see "64-bit, portability and CPU work"; before that: personal data removed for public release; weapon fire visuals for all units, Protocol v16; end of match: victory/defeat/elimination, Protocol v15; Contra X desktop QA: PASS + HIGH no end-of-match handling, MEDIUM Contra tick spikes; v14 friend ZIP + Debian bundle at 00e057b, 2-PC RDP pause PASS; pause rejoin fix, auto-resume + C1/anims/promotions verified, v14 friend ZIP; C1 client crash fixed + Dota-style match pause, Protocol v14; see "C1 fix + Dota-style match pause"). Previous: 2026-12-16 by Antigravity (real desktop GPU QA Run 3: **16/16 PASS, 0 SKIP, 0 FAIL** on `a545b94` exe / `39c7339` script; see below). Previous: 2026-12-16 by Claude (QA, `2bb50f0`). Branch: `netcode/main`.
+Last updated: 2027-01-01 by Claude (a player's whole match looked over for bugs: airfield buttons, refusals, placement preview, add-ons on tanks; before that: turrets of China tanks, buttons, reload, passengers and disabled states of every unit on the client as in the original, Protocol v18, unit inventory tool, see "Fourth pass"; whole matches watched and played, see "Fifth pass"; before that: animations, laser beams, sounds and particles compared with the original for every unit and building, then wreckage, parachutes, ropes, tints and model parts, Protocol v17, see "Client against original"; before that: sonic waves hit lower ground, firing animations no longer dropped, audit of all Contra X units, see "Unit audit"; before that: replay saving, see "Replays"; before that: 64-bit server works, CPU work, see "64-bit, portability and CPU work"; before that: personal data removed for public release; weapon fire visuals for all units, Protocol v16; end of match: victory/defeat/elimination, Protocol v15; Contra X desktop QA: PASS + HIGH no end-of-match handling, MEDIUM Contra tick spikes; v14 friend ZIP + Debian bundle at 00e057b, 2-PC RDP pause PASS; pause rejoin fix, auto-resume + C1/anims/promotions verified, v14 friend ZIP; C1 client crash fixed + Dota-style match pause, Protocol v14; see "C1 fix + Dota-style match pause"). Previous: 2026-12-16 by Antigravity (real desktop GPU QA Run 3: **16/16 PASS, 0 SKIP, 0 FAIL** on `a545b94` exe / `39c7339` script; see below). Previous: 2026-12-16 by Claude (QA, `2bb50f0`). Branch: `netcode/main`.
 
 **Roles from 2026-12-14:** CTO (Claude) = specs, review, acceptance. CTO2 (ChatGPT) = completed WO-4 mod hash & tunnel guard (`4d7308f`). Antigravity = takeover for Protocol v13 (Rally Points, all Contra X / Vanilla General's abilities & vision replication, Debian `amd64` Docker Compose headless server + GUI VDS control). Work queue: `docs/CTO2_WORK_ORDERS.md`.
 
@@ -757,6 +757,61 @@ new version play together both ways. Tool: `ws.trace {on, path}` writes every pr
 - Same tests as above, worst moment of each flight against the server direction interpolated between ticks: typical 1.7 degrees (2.0 before),
   worst tenth 2.3 (9.3 before); aircraft and 120 ms lag 1.6 and 1.9 (2.5 and 6.2 before). Not drawn: 13 of 6896 and 45 of 28328, each of
   them flew entirely between two frames of the window (the test makes 50 units at once and the window stutters).
+
+### Income of USA, China and GLA against the original (Claude, 2027-01-01)
+**Question:** a hard bot out-earned the player 3x. **Answer: our income equals the original, payment by payment; nothing had to be fixed.**
+- **Check:** the server's replay is played by the untouched engine (47efd78) with a log line in `Money::deposit/withdraw`; frame, player, sign and
+  amount of every payment are compared with ours. Three real matches of players against a hard bot (Contra X): 9825 payments, 0 different. Five
+  12-minute matches of four hard bots (all 12 armies in Contra X, 8 armies in vanilla): 20557 payments, 0 different.
+- **The CRC does not cover money** (`Money::crc` is empty in the original), so a clean replay alone proves nothing about income.
+- **Sources seen in these matches:** supply trucks, Chinooks, workers, hackers, black market, oil derricks and capture bonus, supply drop zone, cash bounty,
+  salvage, script gifts. **Not seen:** cash hack, Black Lotus / hacker stealing, sabotage; their money code has no differences to the original.
+- **Player's match of 2026-12-31 (13 min):** player 33400 (supplies 28200, oil 3200, captures 2000; 1 supply centre, 2 Chinooks). Bot 160978: supplies
+  75000 (4 centres, 5 trucks), 12 hackers 13178, oil 7800, capture 1000, free money of Contra's "AI Cheats" scripts 64000. Without the gifts still 2.9x.
+
+| Income | Contra X | Vanilla |
+|---|---|---|
+| Supply box | 75 | 75 |
+| USA Chinook, trip | 8 boxes = 600 (Supply Lines 660) | the same |
+| China supply truck, trip | 4 boxes = 300 | the same |
+| GLA worker, trip | 1 box = 75 (upgrade 83) | the same |
+| China hacker | 5 / 2.1 s (centre 1.9 s), veterans 6, 8, 10 | 5 / 2.0 s (centre 1.8 s, Infantry general 1.6 s) |
+| Black Lotus (Infantry general), internet | 10 / 2.4 s (centre 2.1 s) | - |
+| USA supply drop zone | 1500 / 120 s (Supply Lines 1650) | 6 x 250 / 120 s (6 x 275) |
+| GLA black market | 20 / 2.4 s | 20 / 2.0 s |
+| Oil derrick | 200 / 10 s + 1000 on capture | 200 / 12 s + 1000 |
+| Cash bounty (GLA) | 5, 10, 20 % (Demolition 3, 6, 12, 24 %) | 5, 10, 20 % |
+| Cash hack | 1500, 3000, 4500 | 1000, 2000, 4000 |
+| Supply dock / small pile | 60000 / 7500 | 30000 / 3750 |
+
+**QA tools** (QA build only): `ZH_MONEY_LOG=file` logs every payment with its caller (`scripts/inventory/money-sum.pl` sums it), `ZH_QA_ORDERS=file` plays the
+orders of a recorded match on the live server (`scripts/inventory/replay-orders.pl` makes the file), `ZH_CRC_OBJECTS=from-to/step` and `ZH_WATCH_OBJECT=id` print
+objects, `scripts/inventory/income.pl <ini folder>` lists all money modules. Headless replays need `-useCwd`, or the base game's models are missing and they lose sync.
+
+### A player's whole match looked over for bugs (Claude, 2027-01-01)
+Match of 2026-12-31, 23:27 min, v0.1.23, Contra X, Air Force + bot against two bots. Its orders were played again on the live server
+(identical, down to the frames of the slow ticks), its replay by the untouched engine (17613 payments, no CRC mismatch, 0 different), and two parts
+(frames 20000-25700, 36300-42200) were watched by a net client and compared with the native game at 114 + 117 spots: objects, states and pictures.
+
+**Fixed (no protocol change, old clients and servers still fit):**
+- **Full airfield still offered jets.** A stub of 2026-12-19 made every client take its airfields for free. The server now marks the jet buttons as blocked
+  (`NetControl::blocked`) while no parking place is left, queued jets included; helicopters are not affected. Also for `FlightDeckBehavior`.
+- **Refusals of the server never reached the player.** `CommandReject` and `ObserverScores` are both wire type 11 and only differ by lane; the client read
+  every refusal as scores. "Can't build there" shows again. **Never give a new S->C message a number that is in use on another lane.**
+- **Placement preview was green where the server refused.** Clients did not put buildings into the pathfind map, so narrow gaps between buildings looked
+  free. Checked with 4 buildings on 4356 points each around a base: 17399 of 17424 points
+  agree on yes or no. On the other 25 the client is the stricter one: one map cell at the edge of a turned supply dock (rounded position).
+- **End of match:** an allied bot of the losers was listed as a winner; the player got two results in one frame.
+- **Add-ons on tanks had no model state.** Riders that stay in sight (ZTZ armor of Chinese tanks, second turret of the ECM tank, soldiers and crates under
+  parachutes) were treated like hidden passengers: no flags, no smooth turret. 891 missing upgrade states in the second part, now 0. Hardly visible: the
+  armor plates looked the same before and after (old and new client side by side); firing states of the ECM turret are what changes.
+
+**Not bugs:** 4 rejected selections of units that had just died; "Clamped" debris flying off the map; differences of soldiers inside buildings (not drawn).
+**Slow ticks:** 102 of 42586 ticks took over 33 ms, 4 of them long enough to be seen (up to 180 ms). `ZH_TICK_PROBE=1`: always one long path search (up to 32000
+cells) or a bot script; our snapshots take under 4 ms. The untouched engine does the same work in the same frame. A faster open list with the same order would help.
+
+**QA tools:** `ZH_QA_FASTTO=frame` runs the server at full speed up to a frame, `ZH_OBJ_LOG=from-to` logs every object and the random seed, API `logic.placeMap`
+gives the building sites around a point as the server and as the client see them.
 
 ## Unit audit: aiming down, firing animations (Claude, 2026-12-28)
 Reported: sound tanks and their base defence never hit lower targets; infantry "stops and lags" in fights.
